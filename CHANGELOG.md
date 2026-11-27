@@ -3,6 +3,15 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-11-27 — scripts/phantun-relay.sh
+
+- New helper for relays (Iran -> foreign -> WireGuard server over GRE):
+  carries WireGuard between the Iran relay and the foreign relay as fake TCP
+  (phantun) when UDP / WireGuard inside GRE is throttled. Modes: `server`
+  (foreign relay), `client` (Iran relay), `mss` (WireGuard server: TCP MSS
+  clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
+  the plain UDP forward). Panel and client configs are unchanged.
+
 ## 2026-11-20 — nodes get every feature (2.3.0)
 
 Everything that worked only on the main server now works on nodes too.

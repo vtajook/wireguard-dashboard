@@ -12,6 +12,15 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-11-28 — dashboard users card (2.3.1)
+
+- Users card: numbers no longer overflow their boxes (smaller font), the card
+  is two rows: Online / Offline / Blocked, then **Active** / Total.
+- New **Active** count: users that are enabled and not expired or blocked
+  (online + idle).
+- Health (App / Telegram) is narrower and stacked, so the users card gets the
+  room.
+
 ## 2026-11-20 — nodes get every feature (2.3.0)
 
 Everything that worked only on the main server now works on nodes too.

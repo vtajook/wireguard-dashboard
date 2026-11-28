@@ -372,6 +372,12 @@ current_user.is_superuser|default(false)) %} {% if dashboard_is_admin %}
             <b id="count-blocked">0</b
             ><span><i class="dot mut"></i>Blocked</span>
           </div>
+          <div
+            class="ov-peer ov-peer-active"
+            title="Active users: enabled and not expired / not blocked (online + idle)"
+          >
+            <b id="count-active">0</b><span><i class="dot ok"></i>Active</span>
+          </div>
           <div class="ov-peer" title="Total peers">
             <b id="count-total">0</b><span><i class="dot mut"></i>Total</span>
           </div>

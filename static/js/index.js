@@ -241,6 +241,9 @@ async function peerCounts(scope) {
     setText('count-blocked', String(c.blocked ?? 0));
     const total = c.total ?? ((c.online ?? 0) + (c.offline ?? 0) + (c.blocked ?? 0));
     setText('count-total',   String(total));
+    // active = enabled and not blocked/expired (online + idle)
+    const active = c.active ?? ((c.online ?? 0) + (c.idle ?? Math.max(0, total - (c.online ?? 0) - (c.blocked ?? 0) - (c.disabled ?? 0))));
+    setText('count-active',  String(active));
     const offBox = document.getElementById('count-offline')?.closest('.ov-peer');
     if (offBox && c.idle != null) {
       offBox.title = `Not connected now: ${c.idle} idle (enabled, no handshake in 3 min) + ${c.disabled ?? 0} disabled by admin`;

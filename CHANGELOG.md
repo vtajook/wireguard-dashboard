@@ -20,6 +20,9 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   (online + idle).
 - Health (App / Telegram) is narrower and stacked, so the users card gets the
   room.
+- The Local / Nodes / Total switch of the users card stays inside the card
+  (it ran past the edge, more with Persian labels); it moves to its own row
+  when the title and switch do not fit side by side.
 
 ## 2026-11-20 — nodes get every feature (2.3.0)
 

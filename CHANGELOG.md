@@ -12,6 +12,21 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-12-02 — download-only usage, renewal resets usage (2.5.0)
+
+- **Usage counts only download** (traffic sent to the user, WireGuard
+  "transfer tx" on the server); upload is not counted any more. Applies to
+  data limits, the fair-use speed limit, the user page and "Top usage".
+  Switching is seamless: usage so far is banked once at the first start of
+  this version, then only download is added (nodes are switched as soon as
+  they answer). `instance/usage_mode.json` `{"mode": "total"}` brings back
+  download + upload.
+- **Every renewal resets usage to zero**: when the duration is renewed (panel
+  edit, bot, reseller renew) a new period starts, so data limits and the
+  fair-use limit count per period, and a user blocked for data comes back.
+  Top-ups (reseller "add") keep the usage. API: `"reset_usage": true/false`
+  overrides, `"keep_usage": true` keeps it.
+
 ## 2026-12-02 — fair-use speed limit (2.4.0)
 
 - New **Speed limit** button on the peers page (next to Single-user): one

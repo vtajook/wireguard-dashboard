@@ -10778,9 +10778,40 @@ def _wg_runtime_entry(peer):
     return (data.get(dev) or {}).get(getattr(peer, 'public_key', None))
 
 
+# What counts as a user's usage: 'download' (only traffic sent TO the user,
+# WireGuard "transfer tx" on the server) or 'total' (download + upload).
+# instance/usage_mode.json {"mode": "download"}; download is the default.
+USAGE_MODE_FILE = os.path.join(app.instance_path, 'usage_mode.json')
+_USAGE_MODE_CACHE = {'ts': 0.0, 'mode': None}
+
+
+def _usage_mode():
+    now = time.time()
+    if _USAGE_MODE_CACHE['mode'] is None or now - _USAGE_MODE_CACHE['ts'] > 30:
+        mode = 'download'
+        try:
+            with open(USAGE_MODE_FILE, 'r', encoding='utf-8') as fh:
+                m = str((json.load(fh) or {}).get('mode') or '').lower()
+            if m in ('download', 'total'):
+                mode = m
+        except Exception:
+            pass
+        _USAGE_MODE_CACHE.update(ts=now, mode=mode)
+    return _USAGE_MODE_CACHE['mode']
+
+
+def _usage_live(rx, tx):
+    """Live usage counter from a server-side (rx, tx) pair."""
+    try:
+        rx, tx = max(0, int(rx or 0)), max(0, int(tx or 0))
+    except (TypeError, ValueError):
+        return 0
+    return tx if _usage_mode() == 'download' else rx + tx
+
+
 def _wg_transfer(peer):
     rx, tx = _wg_rx_tx(peer)
-    return rx + tx
+    return _usage_live(rx, tx)
 
 def _wg_runtime_snapshot(iface_names):
 
@@ -15353,7 +15384,7 @@ def _reenable_blocked_peer(peer, note='Renewed: limits allow access again') -> b
         try:
             e = _node_rt_entry(peer, max_age=0, allow_heavy=False)
             if e:
-                peer.bytes_offset = max(0, int(e[2] or 0) + int(e[3] or 0))
+                peer.bytes_offset = max(0, _usage_live(e[2], e[3]))
         except Exception:
             pass
         log_event(peer, 'unblocked', note, commit=False)
@@ -15410,7 +15441,13 @@ def _expire():
     # someone had the node's peer list open).
     node_rt = {}
     try:
+        pending = _usage_pending_nodes()
+        if pending:
+            _usage_mode_migrate(node_ids=sorted(pending))
+            pending = _usage_pending_nodes()
         for n in Node.query.filter(Node.enabled.is_(True)).all():
+            if n.id in pending:
+                continue          # counting switch not applied there yet
             node_rt[n.id] = _node_runtime(n, max_age=max(5, _EXPIRY_INTERVAL_SEC - 2))
     except Exception:
         current_app.logger.debug('node runtime refresh failed', exc_info=True)
@@ -15606,7 +15643,7 @@ def _expire():
                     usage_changed,
                 ) = _accumulate_peer_usage(
                     peer,
-                    int(entry[2] or 0) + int(entry[3] or 0),
+                    _usage_live(entry[2], entry[3]),
                     persist=True,
                 )
                 if usage_changed:
@@ -16135,7 +16172,7 @@ def _su_act(suspects, s, now):
                         if getattr(iface, 'node_id', None) is not None:
                             e = _node_rt_entry(peer, max_age=0, allow_heavy=False)
                             if e:
-                                _accumulate_peer_usage(peer, int(e[2] or 0) + int(e[3] or 0), persist=True)
+                                _accumulate_peer_usage(peer, _usage_live(e[2], e[3]), persist=True)
                         else:
                             _wg_dump_invalidate()
                             _accumulate_peer_usage(peer, _wg_transfer(peer), persist=True)
@@ -17722,7 +17759,7 @@ def _peer_conn_status(
 
 def _wg_transfer_bytes(peer):
     rx, tx = _wg_rx_tx(peer)
-    return rx + tx
+    return _usage_live(rx, tx)
 
 
 @app.route(
@@ -19695,7 +19732,7 @@ def node_peers(nid):
                 except Exception:
                     tx_mib = 0.0
 
-                live_total = int((rx_mib + tx_mib) * 1024 * 1024)
+                live_total = _usage_live(rx_mib * 1048576, tx_mib * 1048576)
                 # read-only: the background enforcer saves node usage now; two
                 # writers with snapshots of different age inflated usage
                 used_total, _delta, usage_changed = _accumulate_peer_usage(p, live_total, persist=False)
@@ -20215,7 +20252,7 @@ def _node_peer_live_total_bytes(node, peer):
             if row.get('public_key') == peer.public_key:
                 rx_mib = float(row.get('rx_mib') or 0)
                 tx_mib = float(row.get('tx_mib') or 0)
-                return int((rx_mib + tx_mib) * 1024 * 1024)
+                return _usage_live(rx_mib * 1048576, tx_mib * 1048576)
     except Exception:
         current_app.logger.debug("Could not read node live transfer for peer %s", getattr(peer, 'id', '?'))
 
@@ -22644,7 +22681,7 @@ def panel_peers():
             except (TypeError, ValueError):
                 tx_bytes = 0
 
-            live_total = rx_bytes + tx_bytes
+            live_total = _usage_live(rx_bytes, tx_bytes)
 
             (
                 used_bytes,
@@ -26094,6 +26131,35 @@ def api_edit(pid):
         else:
             _clear_timer_cycle(p)
 
+    # A renewal (new duration counted from now) starts a new period: usage
+    # goes back to zero, so data limits and the fair-use speed limit count
+    # per period. "reset_usage": true/false overrides; "keep_usage": true
+    # (top-ups) keeps the usage.
+    def _truthy(v):
+        return str(v).strip().lower() in ('1', 'true', 'yes', 'on')
+    if 'reset_usage' in data:
+        _reset_usage = _truthy(data.get('reset_usage'))
+    else:
+        _reset_usage = (
+            'time_limit_days' in changed
+            and not getattr(p, 'unlimited', False)
+            and bool(getattr(p, 'time_limit_days', None))
+            and not _truthy(data.get('keep_usage'))
+        )
+    if _reset_usage:
+        try:
+            if _peer_is_on_node(p):
+                _e = _node_rt_entry(p, max_age=0, allow_heavy=True)
+                _live = _usage_live(_e[2], _e[3]) if _e else int(p.bytes_offset or 0)
+            else:
+                _wg_dump_invalidate()
+                _live = int(_wg_transfer(p) or 0)
+            p.bytes_offset = max(0, _live)
+            p.used_bytes_total = 0
+            changed.append('usage_reset')
+        except Exception:
+            current_app.logger.warning('usage reset on renewal failed for peer %s', pid, exc_info=True)
+
     external_fields = {
         'address',
         'peer_endpoint',
@@ -26551,7 +26617,7 @@ def _rotate_node_peer(peer):
     try:
         e = _node_rt_entry(peer, max_age=0, allow_heavy=True)
         if e:
-            _accumulate_peer_usage(peer, int(e[2] or 0) + int(e[3] or 0), persist=True)
+            _accumulate_peer_usage(peer, _usage_live(e[2], e[3]), persist=True)
     except Exception:
         pass
     old_pub, old_priv = peer.public_key, peer.private_key
@@ -30726,10 +30792,12 @@ def _reset_subscription_data(sub):
 
                 current_total = response.get('total_bytes')
 
-                if current_total is None:
-                    rx_bytes = int(response.get('rx_bytes') or 0)
-                    tx_bytes = int(response.get('tx_bytes') or 0)
-                    current_total = rx_bytes + tx_bytes
+                if 'rx_bytes' in response or 'tx_bytes' in response:
+                    current_total = _usage_live(response.get('rx_bytes'), response.get('tx_bytes'))
+                elif _usage_mode() == 'download':
+                    # node answered only a total: read download from its runtime
+                    _e = _node_rt_entry(peer, max_age=0, allow_heavy=True)
+                    current_total = _usage_live(_e[2], _e[3]) if _e else current_total
 
                 peer.bytes_offset = max(0, int(current_total or 0))
 
@@ -33471,6 +33539,85 @@ def api_traffic_stats():
                    total=d.get('total') or [0, 0], daily=daily)
 
 
+def _usage_state():
+    try:
+        with open(USAGE_MODE_FILE, 'r', encoding='utf-8') as fh:
+            st = json.load(fh) or {}
+        return st if isinstance(st, dict) else {}
+    except Exception:
+        return {}
+
+
+def _usage_state_save(st):
+    tmp = USAGE_MODE_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(st, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, USAGE_MODE_FILE)
+    _USAGE_MODE_CACHE.update(ts=0.0, mode=None)
+
+
+def _usage_rebase(peer, rx, tx, old_mode, new_mode):
+    """Bank the usage so far in the old counting, then move the offset to the
+    new counting, so switching download-only <-> total never jumps."""
+    old_live = tx if old_mode == 'download' else rx + tx
+    new_live = tx if new_mode == 'download' else rx + tx
+    _accumulate_peer_usage(peer, int(old_live), persist=True)
+    peer.bytes_offset = max(0, int(new_live))
+
+
+def _usage_mode_migrate(node_ids=None):
+    """Run once after the counting mode changed (and for nodes that were
+    unreachable at that moment). Master process, before the enforcer."""
+    st = _usage_state()
+    mode = _usage_mode()
+    old = st.get('applied_mode') or 'total'      # installs before this setting
+    pending = [int(x) for x in (st.get('pending_nodes') or [])]
+    if node_ids is None and old == mode and not pending:
+        return
+    with app.app_context():
+        try:
+            if node_ids is None and old != mode:
+                _wg_dump_invalidate()
+                for p in Peer.query.join(InterfaceConfig, Peer.iface_id == InterfaceConfig.id) \
+                        .filter(InterfaceConfig.node_id.is_(None)).all():
+                    rx, tx = _wg_rx_tx(p)
+                    _usage_rebase(p, rx, tx, old, mode)
+                db.session.commit()
+                pending = [n.id for n in Node.query.all()]
+                from_mode = old
+            else:
+                from_mode = st.get('nodes_from_mode') or old
+            still = []
+            for nid in (node_ids if node_ids is not None else pending):
+                n = db.session.get(Node, nid)
+                if n is None:
+                    continue
+                rt = _node_runtime(n, max_age=0, allow_heavy=True) if getattr(n, 'enabled', True) else None
+                if not rt:
+                    still.append(nid)
+                    continue
+                for p in Peer.query.join(InterfaceConfig, Peer.iface_id == InterfaceConfig.id) \
+                        .filter(InterfaceConfig.node_id == nid).all():
+                    e = rt['peers'].get(p.public_key)
+                    if e:
+                        _usage_rebase(p, e[2], e[3], from_mode, mode)
+                db.session.commit()
+            st.update(mode=mode, applied_mode=mode, pending_nodes=still, nodes_from_mode=from_mode)
+            _usage_state_save(st)
+            app.logger.info('usage counting: %s -> %s (pending nodes: %s)', old, mode, still)
+        except Exception:
+            db.session.rollback()
+            app.logger.warning('usage counting migration failed', exc_info=True)
+
+
+def _usage_pending_nodes():
+    return set(int(x) for x in (_usage_state().get('pending_nodes') or []))
+
+
+try:
+    _usage_mode_migrate()
+except Exception:
+    pass
 _start_retention()
 _start_expiry_enforcer()
 _start_single_user_enforcer()
@@ -35426,7 +35573,7 @@ def _rs_peer_rows(peers):
             else:
                 ent = (dump.get(iface_devname(iface)) or {}).get(p.public_key) if iface is not None else None
             if ent:
-                hs, live = int(ent[0] or 0), int(ent[1] or 0) + int(ent[2] or 0)
+                hs, live = int(ent[0] or 0), _usage_live(ent[1], ent[2])
         except Exception:
             pass
         try:
@@ -35965,7 +36112,7 @@ def agent_renew_peer(pid):
         try:
             if _peer_is_on_node(p):
                 _e = _node_rt_entry(p, max_age=0, allow_heavy=True)
-                p.bytes_offset = max(0, int(_e[2] or 0) + int(_e[3] or 0)) if _e else int(p.bytes_offset or 0)
+                p.bytes_offset = max(0, _usage_live(_e[2], _e[3])) if _e else int(p.bytes_offset or 0)
             else:
                 _wg_dump_invalidate()
                 p.bytes_offset = max(0, int(_wg_transfer(p) or 0))
@@ -36187,6 +36334,7 @@ def agent_topup_peer(pid):
             payload['renew'] = True
         else:
             payload['time_limit_days'] = float(p.time_limit_days or 0) + 30.0 * months
+    payload['keep_usage'] = True          # a top-up adds time / GB, usage stays
     try:
         code, body = _rs_internal(api_edit, f'/api/peer/{p.id}', payload, method='PUT', pid=p.id)
     except Exception as exc:

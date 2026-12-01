@@ -429,6 +429,64 @@ def _route(cmd, cidr):
     except Exception:
         pass
 
+def tc_rate_limit_script(dev, ips, rate_mbit):
+    """tc batch lines that police each IP to rate_mbit in both directions
+    (egress = download to the user, ingress = upload). IPv4 uses a u32 hash
+    on the last address byte, so hundreds of limited users stay cheap."""
+    lines = []          # the caller removes the old clsact first
+    if not ips:
+        return lines
+    rate = float(rate_mbit)
+    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
+    pol = f'action police rate {rate:g}mbit burst {burst_kb}k mtu 64k drop'  # mtu: GSO super-packets
+    lines += [
+        f'qdisc add dev {dev} clsact',
+        f'filter add dev {dev} egress prio 10 handle 1: protocol ip u32 divisor 256',
+        f'filter add dev {dev} egress prio 10 protocol ip u32 ht 800:: match ip dst 0.0.0.0/0 hashkey mask 0x000000ff at 16 link 1:',
+        f'filter add dev {dev} ingress prio 10 handle 1: protocol ip u32 divisor 256',
+        f'filter add dev {dev} ingress prio 10 protocol ip u32 ht 800:: match ip src 0.0.0.0/0 hashkey mask 0x000000ff at 12 link 1:',
+    ]
+    import ipaddress as _ipa
+    for raw in sorted(set(ips)):
+        try:
+            ip = _ipa.ip_address(str(raw).split('/')[0])
+        except ValueError:
+            continue
+        if ip.version == 4:
+            b = format(int(ip) & 0xff, 'x')
+            lines.append(f'filter add dev {dev} egress prio 10 protocol ip u32 ht 1:{b}: match ip dst {ip}/32 {pol}')
+            lines.append(f'filter add dev {dev} ingress prio 10 protocol ip u32 ht 1:{b}: match ip src {ip}/32 {pol}')
+        else:
+            lines.append(f'filter add dev {dev} egress prio 20 protocol ipv6 u32 match ip6 dst {ip}/128 {pol}')
+            lines.append(f'filter add dev {dev} ingress prio 20 protocol ipv6 u32 match ip6 src {ip}/128 {pol}')
+    return lines
+
+
+@app.post('/api/ratelimit')
+@require_api_key
+def ratelimit_apply():
+    """Fair-use speed limit sent by the panel: police the given peer IPs of
+    one interface to rate_mbit (empty list = remove all limits)."""
+    d = request.get_json(silent=True) or {}
+    dev = str(d.get('iface') or '').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', dev) or not os.path.exists(f'/sys/class/net/{dev}'):
+        return jsonify(ok=False, error='bad_iface'), 400
+    try:
+        rate = max(0.5, min(10000.0, float(d.get('rate_mbit') or 10)))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error='bad_rate'), 400
+    ips = [str(x) for x in (d.get('ips') or [])][:20000]
+    subprocess.run(['tc', 'qdisc', 'del', 'dev', dev, 'clsact'], capture_output=True, timeout=15)
+    lines = tc_rate_limit_script(dev, ips, rate)
+    if not lines:
+        return jsonify(ok=True, limited=0)
+    r = subprocess.run(['tc', '-force', '-batch', '-'], input='\n'.join(lines) + '\n',
+                       capture_output=True, text=True, timeout=120)
+    err = (r.stderr or '').strip()
+    ok = r.returncode == 0 and not err
+    return jsonify(ok=ok, limited=len(ips), error=err[:300] or None), (200 if ok else 500)
+
+
 @app.get('/api/runtime')
 @require_api_key
 def runtime_light():

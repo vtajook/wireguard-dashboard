@@ -12,6 +12,18 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-12-02 — fair-use speed limit (2.4.0)
+
+- New **Speed limit** button on the peers page (next to Single-user): one
+  switch for everybody. When on, every user whose usage passed the limit
+  (adjustable: 100, 150, 200 GB…) is slowed down to the chosen speed
+  (adjustable, Mbit/s) for download and upload. When off, nobody is limited.
+- Checked every minute by the panel; a renewal that resets usage lifts the
+  limit automatically. Limited users get an orange "Speed limited" tag.
+- Done with `tc` police filters on the WireGuard interfaces (u32 hash on the
+  address, cheap with hundreds of limited users). Works on nodes too through
+  the node agent's new `POST /api/ratelimit` (update nodes from Update Center).
+
 ## 2026-12-02 — "Top usage" category on the peers page (2.3.2)
 
 - New **Top usage** chip (and status option) on the peers page: all peers of

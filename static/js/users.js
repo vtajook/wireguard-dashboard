@@ -213,6 +213,15 @@
     `);
     }
 
+    if (p.fair_limited) {
+      tags.push(`
+      <span class="peer-tag fair-limited" title="Speed limited: usage passed the fair-use limit">
+        <i class="fas fa-gauge-simple" aria-hidden="true"></i>
+        <span>Speed limited</span>
+      </span>
+    `);
+    }
+
     if (isDepleting(p)) {
       tags.push(`
       <span class="peer-tag depleting" title="Depleting: low data or time remaining">

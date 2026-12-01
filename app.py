@@ -16231,6 +16231,241 @@ def peer_clear_multi_device(pid):
 
 
 # ---------------------------------------------------------------------------
+# Fair-use speed limit: when enabled, every user whose usage passed the
+# threshold (default 100 GB) is limited to a fixed speed (both directions).
+# Off = nobody is limited. Applied with tc on the WireGuard interfaces (main
+# server) and through the node agent (nodes); checked every minute.
+# ---------------------------------------------------------------------------
+FAIR_USE_FILE = os.path.join(app.instance_path, 'fair_use.json')
+FAIR_USE_STATE_FILE = os.path.join(app.instance_path, 'fair_use_state.json')
+_FU_DEFAULTS = {'enabled': False, 'threshold_gb': 100.0, 'rate_mbit': 10.0}
+_FU_APPLIED = {}          # (node_id or None, dev) -> (frozenset(ips), rate, applied_at)
+_FU_THREAD_STARTED = False
+
+
+def _fu_clean(d):
+    out = dict(_FU_DEFAULTS)
+    try:
+        out['enabled'] = bool(d.get('enabled', False))
+        out['threshold_gb'] = round(max(1.0, min(100000.0, float(d.get('threshold_gb', 100)))), 2)
+        out['rate_mbit'] = round(max(0.5, min(10000.0, float(d.get('rate_mbit', 10)))), 2)
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def _fu_settings():
+    try:
+        with open(FAIR_USE_FILE, 'r', encoding='utf-8') as fh:
+            raw = json.load(fh) or {}
+        return _fu_clean(raw if isinstance(raw, dict) else {})
+    except FileNotFoundError:
+        return dict(_FU_DEFAULTS)
+    except Exception:
+        return dict(_FU_DEFAULTS)
+
+
+def _fu_save(data):
+    cur = _fu_settings()
+    cur.update({k: v for k, v in (data or {}).items() if k in _FU_DEFAULTS})
+    clean = _fu_clean(cur)
+    tmp = FAIR_USE_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(clean, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, FAIR_USE_FILE)
+    return clean
+
+
+def _fu_state():
+    try:
+        with open(FAIR_USE_STATE_FILE, 'r', encoding='utf-8') as fh:
+            st = json.load(fh) or {}
+        return st if isinstance(st, dict) else {}
+    except Exception:
+        return {}
+
+
+_FU_IDS_CACHE = {'ts': 0.0, 'ids': frozenset()}
+
+
+def _fu_limited_ids():
+    """Peer ids limited right now (read by every worker, cached 20 s)."""
+    now = time.time()
+    if now - _FU_IDS_CACHE['ts'] > 20:
+        st = _fu_state()
+        _FU_IDS_CACHE.update(ts=now, ids=frozenset(int(x) for x in (st.get('peer_ids') or [])))
+    return _FU_IDS_CACHE['ids']
+
+
+def tc_rate_limit_script(dev, ips, rate_mbit):
+    """tc batch lines that police each IP to rate_mbit in both directions
+    (egress = download to the user, ingress = upload). IPv4 uses a u32 hash
+    on the last address byte, so hundreds of limited users stay cheap."""
+    lines = []          # the caller removes the old clsact first
+    if not ips:
+        return lines
+    rate = float(rate_mbit)
+    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
+    pol = f'action police rate {rate:g}mbit burst {burst_kb}k mtu 64k drop'  # mtu: GSO super-packets
+    lines += [
+        f'qdisc add dev {dev} clsact',
+        f'filter add dev {dev} egress prio 10 handle 1: protocol ip u32 divisor 256',
+        f'filter add dev {dev} egress prio 10 protocol ip u32 ht 800:: match ip dst 0.0.0.0/0 hashkey mask 0x000000ff at 16 link 1:',
+        f'filter add dev {dev} ingress prio 10 handle 1: protocol ip u32 divisor 256',
+        f'filter add dev {dev} ingress prio 10 protocol ip u32 ht 800:: match ip src 0.0.0.0/0 hashkey mask 0x000000ff at 12 link 1:',
+    ]
+    import ipaddress as _ipa
+    for raw in sorted(set(ips)):
+        try:
+            ip = _ipa.ip_address(str(raw).split('/')[0])
+        except ValueError:
+            continue
+        if ip.version == 4:
+            b = format(int(ip) & 0xff, 'x')
+            lines.append(f'filter add dev {dev} egress prio 10 protocol ip u32 ht 1:{b}: match ip dst {ip}/32 {pol}')
+            lines.append(f'filter add dev {dev} ingress prio 10 protocol ip u32 ht 1:{b}: match ip src {ip}/32 {pol}')
+        else:
+            lines.append(f'filter add dev {dev} egress prio 20 protocol ipv6 u32 match ip6 dst {ip}/128 {pol}')
+            lines.append(f'filter add dev {dev} ingress prio 20 protocol ipv6 u32 match ip6 src {ip}/128 {pol}')
+    return lines
+
+
+def _fu_tc_apply(dev, ips, rate_mbit):
+    subprocess.run(['tc', 'qdisc', 'del', 'dev', dev, 'clsact'], capture_output=True, timeout=15)
+    lines = tc_rate_limit_script(dev, ips, rate_mbit)
+    if not lines:
+        return True, ''
+    r = subprocess.run(['tc', '-force', '-batch', '-'], input='\n'.join(lines) + '\n',
+                       capture_output=True, text=True, timeout=120)
+    err = (r.stderr or '').strip()
+    return (r.returncode == 0 and not err), err[:300]
+
+
+def _fu_has_clsact(dev):
+    try:
+        r = subprocess.run(['tc', 'qdisc', 'show', 'dev', dev], capture_output=True, text=True, timeout=5)
+        return 'clsact' in (r.stdout or '')
+    except Exception:
+        return False
+
+
+def _fu_tick(first=False):
+    s = _fu_settings()
+    limit_bytes = int(s['threshold_gb'] * 1073741824)
+    desired = {}          # (node_id, dev) -> set(ips)
+    limited_ids = []
+    with app.app_context():
+        ifaces = {i.id: i for i in InterfaceConfig.query.all()}
+        for i in ifaces.values():
+            desired.setdefault((getattr(i, 'node_id', None), iface_devname(i)), set())
+        if s['enabled']:
+            _wg_dump_invalidate()
+            for p in Peer.query.filter(Peer.status == 'online').all():
+                i = ifaces.get(p.iface_id)
+                if i is None:
+                    continue
+                try:
+                    used = int(_accumulate_peer_usage(p, _wg_transfer(p))[0] or 0)
+                except Exception:
+                    used = int(p.used_bytes_total or 0)
+                if used < limit_bytes:
+                    continue
+                try:
+                    ip = _host_peer(p).split('/')[0]
+                except Exception:
+                    continue
+                desired[(getattr(i, 'node_id', None), iface_devname(i))].add(ip)
+                limited_ids.append(p.id)
+            db.session.rollback()
+        now = time.time()
+        for (nid, dev), ips in desired.items():
+            key = (nid, dev)
+            want = (frozenset(ips), float(s['rate_mbit']))
+            prev = _FU_APPLIED.get(key)
+            same = prev is not None and (prev[0], prev[1]) == want
+            if nid is None:
+                if not os.path.exists(f'/sys/class/net/{dev}'):
+                    continue
+                if same and (not ips or _fu_has_clsact(dev)):
+                    continue
+                if not ips and prev is None and not first and not _fu_has_clsact(dev):
+                    _FU_APPLIED[key] = (*want, now)
+                    continue
+                ok, err = _fu_tc_apply(dev, ips, s['rate_mbit'])
+                if ok:
+                    _FU_APPLIED[key] = (*want, now)
+                else:
+                    app.logger.warning('fair-use tc on %s failed: %s', dev, err)
+            else:
+                if same and now - prev[2] < 600:
+                    continue
+                if prev is not None and prev[1] == -1.0 and now - prev[2] < 600:
+                    continue          # node unreachable or old agent: retry later
+                n = db.session.get(Node, nid)
+                if n is None or not getattr(n, 'enabled', True):
+                    continue
+                try:
+                    node_post(n, '/api/ratelimit', {'iface': dev, 'ips': sorted(ips), 'rate_mbit': s['rate_mbit']}, timeout=30)
+                    _FU_APPLIED[key] = (*want, now)
+                except Exception:
+                    _FU_APPLIED[key] = (None, -1.0, now)
+                    app.logger.debug('fair-use on node %s failed', nid, exc_info=True)
+    try:
+        tmp = FAIR_USE_STATE_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({'ts': int(time.time()), 'peer_ids': limited_ids}, fh)
+        os.replace(tmp, FAIR_USE_STATE_FILE)
+    except Exception:
+        pass
+
+
+def _fu_loop():
+    first = True
+    while True:
+        try:
+            _fu_tick(first=first)
+            first = False
+        except Exception:
+            app.logger.warning('fair-use tick failed', exc_info=True)
+        for _ in range(60):
+            time.sleep(1)
+            if _FU_KICK.is_set():
+                _FU_KICK.clear()
+                break
+
+
+_FU_KICK = threading.Event()
+
+
+def _start_fair_use():
+    global _FU_THREAD_STARTED
+    if _FU_THREAD_STARTED:
+        return
+    _FU_THREAD_STARTED = True
+    threading.Thread(target=_fu_loop, name='fair-use-limit', daemon=True).start()
+
+
+@app.get('/api/fair_use')
+@require_api_key_or_login
+def fair_use_get():
+    st = _fu_state()
+    return jsonify(ok=True, settings=_fu_settings(), limited_now=len(st.get('peer_ids') or []),
+                   checked_at=st.get('ts'))
+
+
+@app.post('/api/fair_use')
+@require_api_key_or_login
+def fair_use_post():
+    s = _fu_save(request.get_json(silent=True) or {})
+    _FU_KICK.set()          # master applies within a second (same process only)
+    try:
+        logpanel_action('fair_use_settings', json.dumps(s, ensure_ascii=False))
+    except Exception:
+        pass
+    return jsonify(ok=True, settings=s)
+
+
+# ---------------------------------------------------------------------------
 # Automatic network tuning for busy WireGuard servers
 # ---------------------------------------------------------------------------
 # Applied at panel start and re-checked every 10 minutes (master process):
@@ -19542,6 +19777,7 @@ def node_peers(nid):
                 'shared_last_at': int(getattr(p, 'shared_last_at', 0) or 0) or None,
                 'shared_strikes': int(getattr(p, 'shared_strikes', 0) or 0),
                 'reseller_id': getattr(p, 'reseller_id', None),
+                'fair_limited': p.id in _fu_limited_ids(),
             })
 
         if dirty:
@@ -22520,6 +22756,7 @@ def panel_peers():
                 'subscription_name': getattr(subscription, 'name', '') or '',
                 'subscription_access': subscription_access_state or None,
                 'reseller_id': getattr(peer, 'reseller_id', None),
+                'fair_limited': peer.id in _fu_limited_ids(),
                 'reseller': _reseller_name_map().get(getattr(peer, 'reseller_id', None)) or '',
 
                 'shared_strikes': int(getattr(peer, 'shared_strikes', 0) or 0),
@@ -33237,6 +33474,7 @@ def api_traffic_stats():
 _start_retention()
 _start_expiry_enforcer()
 _start_single_user_enforcer()
+_start_fair_use()
 _start_network_tuning()
 _start_traffic_stats()
 _start_backup_scheduler()

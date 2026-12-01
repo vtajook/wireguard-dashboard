@@ -756,3 +756,4 @@ body.peers-page .peer-detail-card .value,body.peers-page .peer-detail-card stron
   body.peers-page .peer-filters>div{grid-template-columns:1fr!important}
 }
 body.peers-page .summary-chip.top-usage i{color:#ea580c!important;}
+body.peers-page .peer-tag.fair-limited{color:#c2410c!important;background:rgba(251,146,60,.14)!important;border-color:rgba(251,146,60,.35)!important;}

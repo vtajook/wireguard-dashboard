@@ -755,3 +755,4 @@ body.peers-page .peer-detail-card .value,body.peers-page .peer-detail-card stron
   body.peers-page .summary-chip{flex:0 0 auto!important}
   body.peers-page .peer-filters>div{grid-template-columns:1fr!important}
 }
+body.peers-page .summary-chip.top-usage i{color:#ea580c!important;}

@@ -22828,7 +22828,8 @@ def panel_peers_page():
             counts['depleting'] += 1
         if c['multi']:
             counts['multi'] += 1
-        ok = (not st or (st == 'online' and c['online']) or (st == 'offline' and not c['online'])
+        # 'top' = every peer, ordered by usage (most used first)
+        ok = (not st or st == 'top' or (st == 'online' and c['online']) or (st == 'offline' and not c['online'])
               or (st == 'depleting' and c['depleting']) or (st == 'blocked' and c['blocked'])
               or (st == 'multi' and c['multi']) or (st == 'enabled' and c['panel'] == 'online')
               or (st == 'disabled' and c['panel'] != 'online'))
@@ -22839,8 +22840,12 @@ def panel_peers_page():
         if ok:
             matched.append((i, p, c))
 
+    if st == 'top':
+        sort = 'usage'
     if sort == 'name':
         matched.sort(key=lambda t: str(t[1].get('name') or '').lower())
+    elif sort == 'usage_low':
+        matched.sort(key=lambda t: t[2]['used'])
     elif sort == 'created':
         matched.sort(key=lambda t: -t[2]['created'])
     elif sort == 'usage':

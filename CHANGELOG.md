@@ -12,6 +12,14 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-12-02 — "Top usage" category on the peers page (2.3.2)
+
+- New **Top usage** chip (and status option) on the peers page: all peers of
+  the interface, ordered from the most used to the least used. Works with
+  server-side paging, so page 1 holds the heaviest users.
+- New sort option **Lowest usage**.
+- Persian labels for the sort / status options that were still English.
+
 ## 2026-11-28 — dashboard users card (2.3.1)
 
 - Users card: numbers no longer overflow their boxes (smaller font), the card

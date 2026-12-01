@@ -2743,6 +2743,7 @@
           <button type="button" class="summary-chip disabled" data-summary-filter="disabled" title="Disabled in the panel"><i class="fas fa-circle-minus" aria-hidden="true"></i><span>Disabled</span><b id="sum-disabled">0</b></button>
           <button type="button" class="summary-chip depleting" data-summary-filter="depleting" title="Near data or time limit"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i><span>Near limit</span><b id="sum-depleting">0</b></button>
           <button type="button" class="summary-chip blocked" data-summary-filter="blocked" title="Blocked, expired, or out of data"><i class="fas fa-circle-xmark" aria-hidden="true"></i><span>Blocked</span><b id="sum-blocked">0</b></button>
+          <button type="button" class="summary-chip top-usage" data-summary-filter="top" title="All peers, most used first"><i class="fas fa-fire" aria-hidden="true"></i><span>Top usage</span><b id="sum-top">0</b></button>
         </div>
       </div>
       <div class="peer-overview-insights">
@@ -2817,6 +2818,7 @@
     set("sum-disabled", c.disabled);
     set("sum-depleting", c.depleting);
     set("sum-blocked", c.blocked);
+    set("sum-top", c.total);
     set("ov-total", c.total);
     set("ov-donut-total", c.total);
     set("ov-online", c.online);
@@ -2910,6 +2912,7 @@
           <option value="depleting">Near limit</option>
           <option value="blocked">Blocked</option>
           <option value="multi">Multi-device (24h)</option>
+          <option value="top">Top usage (most → least)</option>
         </select>
 
         <select id="peer-filter-sort" class="input" aria-label="Sort peers">
@@ -2920,6 +2923,7 @@
           <option value="created">Recently created</option>
           <option value="expiry">Expiring soon</option>
           <option value="usage">Highest usage</option>
+          <option value="usage_low">Lowest usage</option>
         </select>
 
         <button id="peer-filter-clear" class="btn secondary" type="button"><i class="fas fa-rotate-left" aria-hidden="true"></i><span>Clear</span></button>
@@ -2998,6 +3002,7 @@
 
     const statusOK =
       !st ||
+      st === "top" ||
       (st === "online" && status === "online") ||
       (st === "offline" && status === "offline") ||
       (st === "depleting" && card.dataset.depleting === "1") ||
@@ -3023,7 +3028,8 @@
   }
 
   function sortPeerCards(cards) {
-    const mode = filters.sort || "default";
+    // the "Top usage" category always lists the most used peers first
+    const mode = filters.status === "top" ? "usage" : (filters.sort || "default");
     const number = (card, key, fallback = 0) => {
       const value = Number(card.dataset[key]);
       return Number.isFinite(value) ? value : fallback;
@@ -3038,6 +3044,7 @@
       if (mode === "name") return (a.dataset.name || "").localeCompare(b.dataset.name || "");
       if (mode === "created") return number(b, "created") - number(a, "created");
       if (mode === "usage") return number(b, "used") - number(a, "used");
+      if (mode === "usage_low") return number(a, "used") - number(b, "used");
       if (mode === "expiry") {
         const av = number(a, "expiry") || Number.POSITIVE_INFINITY;
         const bv = number(b, "expiry") || Number.POSITIVE_INFINITY;

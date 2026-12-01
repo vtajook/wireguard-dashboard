@@ -15428,6 +15428,64 @@ def _auto_unblock_peer(peer, used_bytes=None) -> bool:
 # ----------------------
 # Expiry  + total usage
 # ______________________
+USAGE_RESET_REQUEST_FILE = os.path.join(app.instance_path, 'usage_reset_request.json')
+
+
+def _usage_reset_pending_run():
+    """One-time "reset everybody's usage" asked from the panel. Runs inside
+    the enforcer (master process, under its lock) so no other writer can put
+    an old usage value back."""
+    try:
+        with open(USAGE_RESET_REQUEST_FILE, 'r', encoding='utf-8') as fh:
+            req = json.load(fh) or {}
+    except FileNotFoundError:
+        return
+    except Exception:
+        req = {}
+    try:
+        os.remove(USAGE_RESET_REQUEST_FILE)
+    except OSError:
+        pass
+    scope = 'all' if str(req.get('scope')) == 'all' else 'unlimited'
+    _wg_dump_invalidate()
+    rts = {}
+    done = 0
+    for p in Peer.query.all():
+        if scope == 'unlimited' and not getattr(p, 'unlimited', False) and int(getattr(p, 'data_limit_value', 0) or 0) > 0:
+            continue          # volume users keep their usage
+        iface = getattr(p, 'iface', None)
+        nid = getattr(iface, 'node_id', None)
+        try:
+            if nid is not None:
+                if nid not in rts:
+                    rts[nid] = _node_runtime(db.session.get(Node, nid), max_age=0, allow_heavy=True)
+                rt = rts[nid]
+                e = rt['peers'].get(p.public_key) if rt else None
+                if e is None:
+                    continue
+                live = _usage_live(e[2], e[3])
+            else:
+                live = int(_wg_transfer(p) or 0)
+            p.bytes_offset = max(0, live)
+            p.used_bytes_total = 0
+            done += 1
+            if (p.status or '') == 'blocked' and not _peer_over_limits(p):
+                _reenable_blocked_peer(p, note='Usage reset for everybody by admin')
+        except Exception:
+            current_app.logger.debug('usage reset failed for peer %s', p.id, exc_info=True)
+    db.session.commit()
+    try:
+        _peers_cache_bump()
+    except Exception:
+        pass
+    try:
+        with open(USAGE_RESET_REQUEST_FILE + '.done', 'w', encoding='utf-8') as fh:
+            json.dump({'ts': int(time.time()), 'scope': scope, 'reset': done}, fh)
+    except Exception:
+        pass
+    current_app.logger.info('usage reset for %s users (scope=%s)', done, scope)
+
+
 def _expire():
     # Fresh WireGuard snapshot, read lazily AFTER the peers are loaded below:
     # the counter is then never older than the saved offset, so a stale
@@ -15439,6 +15497,12 @@ def _expire():
     # Node peers: one runtime snapshot per node per cycle, so their usage,
     # first use and data limits are enforced here too (before, only while
     # someone had the node's peer list open).
+    try:
+        _usage_reset_pending_run()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.warning('usage reset request failed', exc_info=True)
+
     node_rt = {}
     try:
         pending = _usage_pending_nodes()
@@ -16480,6 +16544,23 @@ def _start_fair_use():
         return
     _FU_THREAD_STARTED = True
     threading.Thread(target=_fu_loop, name='fair-use-limit', daemon=True).start()
+
+
+@app.post('/api/usage/reset_all')
+@require_api_key_or_login
+def usage_reset_all():
+    """Reset the usage of every user once ("unlimited" = only users without
+    a data limit, "all" = everybody). Done by the background enforcer within
+    about 15 seconds."""
+    d = request.get_json(silent=True) or {}
+    scope = 'all' if str(d.get('scope')) == 'all' else 'unlimited'
+    with open(USAGE_RESET_REQUEST_FILE, 'w', encoding='utf-8') as fh:
+        json.dump({'scope': scope, 'ts': int(time.time())}, fh)
+    try:
+        logpanel_action('usage_reset_all', f'scope={scope}')
+    except Exception:
+        pass
+    return jsonify(ok=True, queued=True, scope=scope)
 
 
 @app.get('/api/fair_use')

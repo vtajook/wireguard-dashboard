@@ -26,6 +26,9 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   fair-use limit count per period, and a user blocked for data comes back.
   Top-ups (reseller "add") keep the usage. API: `"reset_usage": true/false`
   overrides, `"keep_usage": true` keeps it.
+- **Reset usage now (one time)** in the Speed limit window: zero the usage of
+  all users without a data limit (recommended), or of everybody. Runs in the
+  background enforcer within ~15 s (`POST /api/usage/reset_all`).
 
 ## 2026-12-02 — fair-use speed limit (2.4.0)
 

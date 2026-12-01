@@ -50,10 +50,30 @@
         <label class="wgp-su-field"><span>Speed after the limit (Mbit/s)</span>
           <input name="rate_mbit" class="input" inputmode="decimal" list="wgp-fu-rate" value="${Number(s.rate_mbit || 10)}">
           <datalist id="wgp-fu-rate"><option value="2"><option value="5"><option value="10"><option value="20"></datalist></label>
+        <div class="wgp-su-field wgp-fu-reset"><span>Reset usage now (one time)</span>
+          <select name="reset_scope" class="input">
+            <option value="unlimited">Users without a data limit (recommended)</option>
+            <option value="all">All users (volume users get their full data again)</option>
+          </select>
+          <button type="button" class="btn secondary" data-reset><i class="fas fa-rotate-left" aria-hidden="true"></i><span>Reset usage now</span></button></div>
         <footer><button type="button" value="cancel" class="btn secondary" data-cancel>Cancel</button><button value="ok" class="btn">Save</button></footer>
       </form>`;
     document.body.appendChild(dlg);
     dlg.querySelector('[data-cancel]').addEventListener('click', () => dlg.close('cancel'));
+    dlg.querySelector('[data-reset]').addEventListener('click', async () => {
+      const scope = dlg.querySelector('[name=reset_scope]').value;
+      const msg = scope === 'all'
+        ? 'Reset the usage of ALL users to zero? Volume users get their full data again. This cannot be undone.'
+        : 'Reset the usage of all users without a data limit to zero? Volume users are not touched. This cannot be undone.';
+      const ok = window.wgConfirm
+        ? await window.wgConfirm({ title: 'Reset usage', body: msg, okText: 'Reset usage now', danger: true })
+        : window.confirm(msg);
+      if (!ok) return;
+      try {
+        await api('/api/usage/reset_all', { method: 'POST', body: JSON.stringify({ scope }) });
+        toast('Usage reset started; done within about 15 seconds.', 'success');
+      } catch (e) { toast('Could not reset usage: ' + e.message, 'error'); }
+    });
     dlg.returnValue = '';
     dlg.addEventListener('close', async () => {
       const ok = dlg.returnValue === 'ok';

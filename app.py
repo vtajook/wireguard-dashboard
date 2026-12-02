@@ -52,6 +52,7 @@ from panel_operations.peer_diagnostics import diagnose_peer
 from sqlalchemy import or_, and_, text, inspect, func, event
 from flask_wtf.csrf import CSRFProtect, generate_csrf
 from urllib.parse import urlparse, urljoin, quote
+import math
 import secrets
 import pyotp
 import bcrypt
@@ -16339,7 +16340,13 @@ def peer_clear_multi_device(pid):
 # ---------------------------------------------------------------------------
 FAIR_USE_FILE = os.path.join(app.instance_path, 'fair_use.json')
 FAIR_USE_STATE_FILE = os.path.join(app.instance_path, 'fair_use_state.json')
-_FU_DEFAULTS = {'enabled': False, 'threshold_gb': 100.0, 'rate_mbit': 10.0}
+# mode 'monthly': the limit is per 30 days of the plan (resets every month
+#                 from the start of the service)
+# mode 'plan':    the limit is multiplied by the months of the plan
+#                 (3 months = 3 x 100 GB), counted over the whole plan
+_FU_DEFAULTS = {'enabled': False, 'threshold_gb': 100.0, 'rate_mbit': 10.0, 'mode': 'monthly'}
+FAIR_USE_MONTHS_FILE = os.path.join(app.instance_path, 'fair_use_months.json')
+_FU_MONTH = {}            # peer id -> [anchor, month index, usage at month start]
 _FU_APPLIED = {}          # (node_id or None, dev) -> (frozenset(ips), rate, applied_at)
 _FU_THREAD_STARTED = False
 
@@ -16352,7 +16359,45 @@ def _fu_clean(d):
         out['rate_mbit'] = round(max(0.5, min(10000.0, float(d.get('rate_mbit', 10)))), 2)
     except (TypeError, ValueError):
         pass
+    out['mode'] = 'plan' if str(d.get('mode')) == 'plan' else 'monthly'
     return out
+
+
+def _fu_plan_months(p):
+    """Months bought: 30 days = 1 (at least 1; 0-day / unlimited time = 1)."""
+    try:
+        days = float(getattr(p, 'time_limit_days', 0) or 0)
+    except (TypeError, ValueError):
+        days = 0.0
+    if getattr(p, 'unlimited', False) or days <= 0:
+        return 1
+    return max(1, int(math.ceil(days / 30.0 - 0.05)))
+
+
+def _fu_month_usage(p, used, now):
+    """Usage in the current 30-day month of the plan. The month boundaries
+    run from the start of the service; the usage at each boundary is kept in
+    instance/fair_use_months.json."""
+    try:
+        anchor = int(_timer_anchor_ts(p) or 0)
+    except Exception:
+        anchor = 0
+    if not anchor:
+        anchor = int(to_ts(getattr(p, 'created_at', None)) or now)
+    idx = max(0, int((now - anchor) // (30 * 86400)))
+    ent = _FU_MONTH.get(p.id)
+    if ent is None:
+        # first time seen (or after the limit was switched on): count from now
+        _FU_MONTH[p.id] = [anchor, idx, used]
+        return 0
+    if ent[0] != anchor:
+        # renewed: usage restarted from zero with the new period
+        _FU_MONTH[p.id] = [anchor, idx, 0]
+        return used
+    if ent[1] != idx or used < ent[2]:
+        _FU_MONTH[p.id] = [anchor, idx, used if ent[1] != idx else 0]
+        return 0 if ent[1] != idx else used
+    return used - ent[2]
 
 
 def _fu_settings():
@@ -16453,6 +16498,16 @@ def _fu_has_clsact(dev):
 def _fu_tick(first=False):
     s = _fu_settings()
     limit_bytes = int(s['threshold_gb'] * 1073741824)
+    if first and not _FU_MONTH:
+        try:
+            with open(FAIR_USE_MONTHS_FILE, 'r', encoding='utf-8') as fh:
+                for k, v in (json.load(fh) or {}).items():
+                    if isinstance(v, list) and len(v) == 3:
+                        _FU_MONTH[int(k)] = [int(v[0]), int(v[1]), int(v[2])]
+        except Exception:
+            pass
+    now_s = int(time.time())
+    seen = set()
     desired = {}          # (node_id, dev) -> set(ips)
     limited_ids = []
     with app.app_context():
@@ -16469,7 +16524,11 @@ def _fu_tick(first=False):
                     used = int(_accumulate_peer_usage(p, _wg_transfer(p))[0] or 0)
                 except Exception:
                     used = int(p.used_bytes_total or 0)
-                if used < limit_bytes:
+                seen.add(p.id)
+                if s['mode'] == 'plan':
+                    if used < limit_bytes * _fu_plan_months(p):
+                        continue
+                elif _fu_month_usage(p, used, now_s) < limit_bytes:
                     continue
                 try:
                     ip = _host_peer(p).split('/')[0]
@@ -16518,6 +16577,18 @@ def _fu_tick(first=False):
         os.replace(tmp, FAIR_USE_STATE_FILE)
     except Exception:
         pass
+    if s['enabled'] and s['mode'] == 'monthly':
+        for pid in [k for k in _FU_MONTH if k not in seen]:
+            _FU_MONTH.pop(pid, None)        # deleted / disabled users
+        try:
+            tmp = FAIR_USE_MONTHS_FILE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump({str(k): v for k, v in _FU_MONTH.items()}, fh)
+            os.replace(tmp, FAIR_USE_MONTHS_FILE)
+        except Exception:
+            pass
+    elif not s['enabled']:
+        _FU_MONTH.clear()
 
 
 def _fu_loop():

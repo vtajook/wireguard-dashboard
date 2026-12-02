@@ -41,12 +41,17 @@
       <form method="dialog" class="wgp-su-form">
         <span class="panel-dialog-symbol" aria-hidden="true"><i class="fas fa-gauge-simple"></i></span>
         <h2>Fair-use speed limit</h2>
-        <p class="wgp-su-help">When on, every user whose usage passed the limit below is slowed down to the chosen speed (download and upload). When off, nobody is limited. Checked every minute; a renewal that resets usage removes the limit.</p>
+        <p class="wgp-su-help">When on, every user whose download passed the limit below is slowed down to the chosen speed. When off, nobody is limited. Checked every minute.</p>
         <p class="wgp-su-stats"><b>${Number(data.limited_now || 0)}</b> users limited right now</p>
         <label class="wgp-su-row"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''}> <span>Enabled (applies to all users)</span></label>
         <label class="wgp-su-field"><span>Limit after this much usage (GB)</span>
           <input name="threshold_gb" class="input" inputmode="decimal" list="wgp-fu-gb" value="${Number(s.threshold_gb || 100)}">
           <datalist id="wgp-fu-gb"><option value="50"><option value="100"><option value="150"><option value="200"><option value="300"><option value="500"></datalist></label>
+        <label class="wgp-su-field"><span>How the limit counts</span>
+          <select name="mode" class="input">
+            <option value="monthly" ${s.mode !== 'plan' ? 'selected' : ''}>Per month: resets every 30 days from the start of the plan</option>
+            <option value="plan" ${s.mode === 'plan' ? 'selected' : ''}>Whole plan: limit × months (3 months = 3 × limit)</option>
+          </select></label>
         <label class="wgp-su-field"><span>Speed after the limit (Mbit/s)</span>
           <input name="rate_mbit" class="input" inputmode="decimal" list="wgp-fu-rate" value="${Number(s.rate_mbit || 10)}">
           <datalist id="wgp-fu-rate"><option value="2"><option value="5"><option value="10"><option value="20"></datalist></label>
@@ -82,6 +87,7 @@
         enabled: f.enabled.checked,
         threshold_gb: Number(toLatin(f.threshold_gb.value)),
         rate_mbit: Number(toLatin(f.rate_mbit.value)),
+        mode: f.mode.value,
       };
       dlg.remove();
       if (!ok) return;

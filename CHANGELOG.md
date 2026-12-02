@@ -12,6 +12,18 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-12-02 — speed limit per month of the plan (2.5.2)
+
+- The fair-use limit (e.g. 100 GB) now follows the plan length. Choose in the
+  Speed limit window:
+  - **Per month** (default): 100 GB per 30 days, counted from the start of the
+    service and starting again every month (a 3-month plan gets 100 GB each
+    month; a limited user is freed at the start of the next month).
+  - **Whole plan**: limit × months of the plan (3 months = 300 GB, 6 months =
+    600 GB) over the whole plan.
+- Month-start usage is kept in `instance/fair_use_months.json`; when the limit
+  is switched on, the current month counts from that moment.
+
 ## 2026-12-02 — download-only usage, renewal resets usage (2.5.0)
 
 - **Usage counts only download** (traffic sent to the user, WireGuard

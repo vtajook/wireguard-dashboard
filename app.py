@@ -13052,10 +13052,28 @@ def _keep_peer_address_host_in_sync(mapper, connection, target):
 _ALLOC_LOCK_DIR = os.path.join(app.instance_path, 'locks')
 
 
+class InterfaceBusy(Exception):
+    """The interface lock could not be taken in time (another long change)."""
+
+
+def _lock_caller():
+    """Short chain of panel functions that asked for the lock (for logs)."""
+    try:
+        import traceback as _tb
+        names = [f.name for f in _tb.extract_stack(limit=14)[:-3]
+                 if f.filename.endswith('app.py') and f.name not in ('wrapper', '__enter__', 'inner', 'decorated', 'wrapped')]
+        return ' > '.join(names[-4:]) or '?'
+    except Exception:
+        return '?'
+
+
 @contextmanager
-def interface_allocation_lock(iface):
+def interface_allocation_lock(iface, timeout=None):
     """Cross-process per-interface lock (peer creation, resize, reconcile).
-    Re-entrant within a thread."""
+    Re-entrant within a thread. timeout (seconds): give up with
+    InterfaceBusy instead of waiting forever (request paths use it, so web
+    threads never pile up behind a long change). Waits or holds longer than
+    3 s are logged with the caller, to find what keeps an interface busy."""
     name = re.sub(r'[^A-Za-z0-9_.:-]+', '_', str(getattr(iface, 'name', '') or 'iface'))
     depth = getattr(_ALLOC_LOCK_STATE, 'depth', None)
     if depth is None:
@@ -13068,19 +13086,42 @@ def interface_allocation_lock(iface):
             depth[name] -= 1
         return
     handle = None
+    t_wait = time.monotonic()
     try:
         os.makedirs(_ALLOC_LOCK_DIR, exist_ok=True)
         handle = open(os.path.join(_ALLOC_LOCK_DIR, f'{name}.alloc.lock'), 'w')
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        else:
+            deadline = t_wait + float(timeout)
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        handle.close()
+                        handle = None
+                        app.logger.warning('alloc lock %s: gave up after %.0fs waiting (%s)', name, float(timeout), _lock_caller())
+                        raise InterfaceBusy(name)
+                    time.sleep(0.05)
+    except InterfaceBusy:
+        raise
     except Exception:
         current_app.logger.warning('Could not take allocation lock for %s', name, exc_info=True)
         handle = None
+    t_got = time.monotonic()
+    if t_got - t_wait > 3:
+        app.logger.warning('alloc lock %s: waited %.1fs (%s)', name, t_got - t_wait, _lock_caller())
 
     depth[name] = 1
     try:
         yield
     finally:
         depth[name] = 0
+        held = time.monotonic() - t_got
+        if held > 3:
+            app.logger.warning('alloc lock %s: held %.1fs by %s', name, held, _lock_caller())
         if handle is not None:
             try:
                 fcntl.flock(handle, fcntl.LOCK_UN)
@@ -22508,7 +22549,22 @@ def peers_create():
     short_url = None
     installed = False
 
-    with interface_allocation_lock(iface):
+    try:
+        _create_lock = interface_allocation_lock(iface, timeout=25)
+        _create_lock.__enter__()
+    except InterfaceBusy:
+        # nothing was created: safe for the bot to try again
+        return jsonify(error='iface_busy', detail='The interface is busy with another change, try again in a few seconds.'), 503
+    try:
+        return _peers_create_local_locked(iface, peer, data, installed)
+    finally:
+        _create_lock.__exit__(None, None, None)
+
+
+def _peers_create_local_locked(iface, peer, data, installed):
+    short_token = None
+    short_url = None
+    if True:
         try:
             peer.address = allocate_peer_address(iface, requested=data.get('address'))
         except AddressAllocationError as e:

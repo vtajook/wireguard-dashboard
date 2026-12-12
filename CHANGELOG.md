@@ -12,6 +12,20 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-12-12 — bot creates failing with "HTTP 0" (2.5.3)
+
+- Seen on a live server: the wg0 interface lock was busy 100% of the time
+  for over 10 s. Every create on wg0 waits for that lock, so the bot's
+  request timed out ("HTTP 0") and web threads piled up behind it (TLS
+  handshake timeouts in the log).
+- Creating a user now waits at most 25 s for the interface lock and then
+  answers `503 {"error": "iface_busy"}` (nothing created, safe to retry)
+  instead of hanging.
+- Every wait for, or hold of, an interface lock longer than 3 s is now
+  logged with the panel function that holds it
+  (`journalctl -u wg-panel | grep "alloc lock"`), to find what keeps the
+  interface busy.
+
 ## 2026-12-02 — speed limit per month of the plan (2.5.2)
 
 - The fair-use limit (e.g. 100 GB) now follows the plan length. Choose in the

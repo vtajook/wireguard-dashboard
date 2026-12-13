@@ -14956,7 +14956,8 @@ def node_peer_config(nid, pub):
     if request.args.get("download"):
         resp = make_response(text)
         fname = f"{peer.name or 'peer'}-{peer.id}.conf".replace(" ", "_")
-        resp.headers["Content-Type"] = "text/plain; charset=utf-8"
+        # octet-stream: with text/plain Android browsers save "x.conf.txt"
+        resp.headers["Content-Type"] = "application/octet-stream"
         resp.headers["Content-Disposition"] = f'attachment; filename="{fname}"'
         return resp
 
@@ -15265,6 +15266,8 @@ def api_peer_config_by_public_key(public_key):
     )
 
     if request.args.get("download") == "1":
+        # octet-stream: with text/plain Android browsers save "x.conf.txt"
+        response.headers["Content-Type"] = "application/octet-stream"
         response.headers["Content-Disposition"] = (
             f'attachment; filename="{safe_name}.conf"'
         )
@@ -36625,7 +36628,7 @@ def agent_peer_config(pid):
     if err is not None:
         return err
     resp = make_response(txt)
-    resp.mimetype = 'text/plain'
+    resp.mimetype = 'application/octet-stream'   # text/plain -> "x.conf.txt" on Android
     safe = re.sub(r'[^A-Za-z0-9_.-]', '_', p.name or 'peer')
     resp.headers['Content-Disposition'] = f'attachment; filename="{safe}.conf"'
     return resp

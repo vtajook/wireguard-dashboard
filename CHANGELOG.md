@@ -12,6 +12,14 @@ The built-in updater, installer and `wgpanel` CLI pull from this repository
   clamp so client configs keep MTU 1420), `status`, `uninstall` (restores
   the plain UDP forward). Panel and client configs are unchanged.
 
+## 2026-12-14 — config downloads keep the .conf name (2.5.4)
+
+- Downloading a config from the peers page (local and node peers) and from
+  the reseller panel was sent as text/plain, so Android browsers saved it as
+  "name.conf.txt" and it had to be renamed by hand. Downloads are now sent as
+  a file (application/octet-stream) and keep the ".conf" name. (The user
+  page and the subscription page already did this.)
+
 ## 2026-12-12 — bot creates failing with "HTTP 0" (2.5.3)
 
 - Seen on a live server: the wg0 interface lock was busy 100% of the time

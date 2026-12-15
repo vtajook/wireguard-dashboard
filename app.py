@@ -21605,6 +21605,78 @@ def _wg_endpoint_ips(timeout=1.5):
 
 _prev_net = {"ts": 0, "rx": 0, "tx": 0}
 
+# Interfaces that only re-count traffic already seen on the physical NIC
+# (WireGuard, GRE/IPIP tunnels, TUN/TAP, bridges, containers, loopback).
+_VIRTUAL_NIC_PREFIXES = (
+    'lo', 'wg', 'awg', 'tun', 'tap', 'gre', 'gretap', 'erspan', 'ip6gre',
+    'ip6tnl', 'ipip', 'sit', 'veth', 'docker', 'br-', 'virbr', 'vnet',
+    'nm0', 'warp', 'cloudflarewarp', 'ifb', 'dummy', 'bond_slave',
+)
+
+
+def _default_route_iface():
+    """Name of the interface that carries the default route (IPv4), or None."""
+    best = None
+    try:
+        with open('/proc/net/route', 'r', encoding='utf-8') as fh:
+            next(fh, None)
+            for line in fh:
+                f = line.split()
+                if len(f) < 8 or f[1] != '00000000':
+                    continue
+                try:
+                    if not int(f[3], 16) & 0x1:      # RTF_UP
+                        continue
+                    metric = int(f[6])
+                except ValueError:
+                    continue
+                if best is None or metric < best[0]:
+                    best = (metric, f[0])
+    except Exception:
+        return None
+    return best[1] if best else None
+
+
+class _NetIO:
+    """Minimal stand-in for psutil's snetio (bytes_recv / bytes_sent only)."""
+    __slots__ = ('bytes_recv', 'bytes_sent')
+
+    def __init__(self, rx, tx):
+        self.bytes_recv = int(rx)
+        self.bytes_sent = int(tx)
+
+
+def _primary_net_io():
+    """Real server traffic: the main NIC only.
+
+    psutil.net_io_counters() with no arguments adds up EVERY interface. On a
+    WireGuard relay each user byte then shows up on the NIC, on the GRE/TUN
+    interface and on the wg interface, so the dashboard showed ~3x the real
+    rate. Order: WG_PANEL_NET_IFACE env override, the default-route interface,
+    then the sum of all non-virtual interfaces, then psutil's own total.
+    """
+    try:
+        per = psutil.net_io_counters(pernic=True) or {}
+    except Exception:
+        per = {}
+    if per:
+        forced = (os.environ.get('WG_PANEL_NET_IFACE') or '').strip()
+        for name in (forced, _default_route_iface()):
+            if name and name in per:
+                c = per[name]
+                return _NetIO(c.bytes_recv, c.bytes_sent)
+        rx = tx = 0
+        found = False
+        for name, c in per.items():
+            if name.lower().startswith(_VIRTUAL_NIC_PREFIXES):
+                continue
+            rx += c.bytes_recv
+            tx += c.bytes_sent
+            found = True
+        if found:
+            return _NetIO(rx, tx)
+    return psutil.net_io_counters()
+
 def _rate_mb(cur_bytes, prev_bytes, dt):
     if dt <= 0:
         return 0.0
@@ -21810,7 +21882,7 @@ def api_stats():
     }
 
     # ___ Network (MB/s) ___
-    io  = psutil.net_io_counters()
+    io  = _primary_net_io()
     now = time.time()
     global _prev_net
     dt = now - (_prev_net["ts"] or now)

@@ -3,6 +3,17 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-15 — dashboard network rate counts the real NIC only (2.5.5)
+
+- The dashboard's network speed and totals used `psutil.net_io_counters()`
+  with no interface, which adds up every interface. On a relay/gateway server
+  each user byte appears on the NIC, on the GRE/TUN interface and on the wg
+  interface, so the shown rate was about 3x the real traffic. It now reads
+  only the main NIC: the interface that carries the default route; if that
+  cannot be found, the sum of non-virtual interfaces (wg*, tun*, gre*, lo,
+  bridges and containers are skipped). Set `WG_PANEL_NET_IFACE=ens3` in `.env`
+  to force a specific interface.
+
 ## 2026-11-27 — scripts/phantun-relay.sh
 
 - New helper for relays (Iran -> foreign -> WireGuard server over GRE):

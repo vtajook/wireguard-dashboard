@@ -21661,6 +21661,24 @@ def _primary_net_io():
         per = {}
     if per:
         forced = (os.environ.get('WG_PANEL_NET_IFACE') or '').strip()
+        if not forced:
+            # Users arriving over GRE tunnels from a relay: the NIC carries every user byte
+            # twice (internet side + tunnel side), so RX ~ TX and the download/upload split is
+            # lost. Measure the tunnels from the users' side: download = tunnel TX.
+            g_rx = g_tx = 0
+            n = 0
+            for name, c in per.items():
+                try:
+                    with open('/sys/class/net/%s/type' % name) as f:
+                        if f.read().strip() != '778':   # ARPHRD_IPGRE
+                            continue
+                except OSError:
+                    continue
+                g_rx += c.bytes_sent
+                g_tx += c.bytes_recv
+                n += 1
+            if n:
+                return _NetIO(g_rx, g_tx)
         for name in (forced, _default_route_iface()):
             if name and name in per:
                 c = per[name]

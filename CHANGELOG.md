@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-15 — traffic through GRE tunnels measured from the users' side (2.5.6)
+
+- When users reach the server over GRE tunnels from a relay, the NIC carries every user byte twice, so download and upload looked equal. The dashboard now reads the GRE tunnels (download = tunnel TX, upload = tunnel RX). `WG_PANEL_NET_IFACE` still forces a single interface.
+
 ## 2026-12-15 — dashboard network rate counts the real NIC only (2.5.5)
 
 - The dashboard's network speed and totals used `psutil.net_io_counters()`

@@ -3,6 +3,14 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — move an interface to a node and back (2.6.0)
+
+- New **Move to node** button on a local interface (Users page): the interface moves to a node with its private key, address, port and every peer (keys, addresses, limits, expiry and saved usage). Client configs stay the same: the server public key and the client endpoint do not change, so only the relay's port forward has to point to the node. Disabled peers stay disabled.
+- **Move back to main server** (node scope) undoes it the same way. The latest node usage is saved first.
+- Bots and scripts that create users with the old `iface_id` keep working: requests are redirected to the interface's new place. Reseller interface permissions follow the move.
+- Node agent: new `POST /api/interfaces/import`. Update the node agent before moving.
+- Fix: usage saved right before an interface goes down counted upload too in download-only mode.
+
 ## 2026-12-15 — traffic through GRE tunnels measured from the users' side (2.5.6)
 
 - When users reach the server over GRE tunnels from a relay, the NIC carries every user byte twice, so download and upload looked equal. The dashboard now reads the GRE tunnels (download = tunnel TX, upload = tunnel RX). `WG_PANEL_NET_IFACE` still forces a single interface.

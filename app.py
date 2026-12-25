@@ -22275,6 +22275,7 @@ def _normalize_data_limit(value, unit=None):
 @require_api_key_or_login
 def peers_create():
     data = request.get_json(silent=True) or {}
+    data = _apply_iface_move_redirect(data)
 
     scope = (data.get('scope') or 'local').strip().lower()
     if scope not in ('local', 'node'):
@@ -23450,6 +23451,7 @@ def panel_peers_page():
 @require_api_key_or_login
 def panel_peers_bulk():
     data = request.get_json(silent=True) or {}
+    data = _apply_iface_move_redirect(data)
 
     scope = (data.get('scope') or 'local').strip().lower()
     if scope not in ('local', 'node'):
@@ -24195,7 +24197,7 @@ def _flush_iface_usage(dev: str):
             if not v:
                 continue
             try:
-                _accumulate_peer_usage(p, int(v[1] or 0) + int(v[2] or 0), persist=True)
+                _accumulate_peer_usage(p, _usage_live(v[1], v[2]), persist=True)
             except Exception:
                 continue
             changed = True
@@ -25354,6 +25356,414 @@ def iface_disable(iface_id):
     iface = db.session.get(InterfaceConfig, iface_id) or abort(404)
     _iface_down(iface.name)
     return jsonify(success=True, is_up=False)
+
+# --------------------------------------------------------------------------
+# Move a local interface to a node (and back)
+# The interface keeps its private key, address, port and every peer, so the
+# clients' configs stay valid: only the Iran relay's port forward has to point
+# to the node. Peers keep their ids, keys, limits and saved usage.
+# --------------------------------------------------------------------------
+IFACE_MOVES_FILE = os.path.join(app.instance_path, 'iface_moves.json')
+_IFACE_MOVE_LOCK = threading.Lock()
+
+
+def _iface_moves_load():
+    try:
+        with open(IFACE_MOVES_FILE, 'r', encoding='utf-8') as fh:
+            data = json.load(fh) or {}
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        app.logger.warning('Could not read %s', IFACE_MOVES_FILE, exc_info=True)
+        return {}
+
+
+def _iface_moves_save(data):
+    tmp = IFACE_MOVES_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)          # holds the interface private key
+    except Exception:
+        pass
+    os.replace(tmp, IFACE_MOVES_FILE)
+
+
+def _iface_move_redirect(iface_id):
+    """For an interface id that no longer exists because it was moved: where
+    its peers are now. {'node_id', 'iface'} or {'iface_id'}; None otherwise.
+    Bots and scripts keep creating users with the old iface_id."""
+    try:
+        iid = int(iface_id)
+    except (TypeError, ValueError):
+        return None
+    if db.session.get(InterfaceConfig, iid) is not None:
+        return None
+    rec = _iface_moves_load().get(str(iid))
+    if not isinstance(rec, dict):
+        return None
+    if rec.get('state') == 'node' and rec.get('node_id') and rec.get('name'):
+        return {'node_id': int(rec['node_id']), 'iface': rec['name']}
+    if rec.get('state') == 'local' and rec.get('local_id'):
+        return {'iface_id': int(rec['local_id'])}
+    return None
+
+
+def _apply_iface_move_redirect(data):
+    """Rewrite a local create request whose iface_id was moved (in place)."""
+    if not isinstance(data, dict):
+        return data
+    if str(data.get('scope') or 'local').strip().lower() != 'local':
+        return data
+    mv = _iface_move_redirect(data.get('iface_id'))
+    if not mv:
+        return data
+    if 'iface_id' in mv:
+        data['iface_id'] = mv['iface_id']
+    else:
+        data['scope'] = 'node'
+        data['node_id'] = mv['node_id']
+        data['iface_name'] = mv['iface']
+        data.pop('iface_id', None)
+    return data
+
+
+def _resellers_swap_iface(old_id, new_id):
+    for r in Reseller.query.all():
+        ids = r.iface_ids()
+        if old_id in ids:
+            r.allowed_ifaces = ','.join(str(new_id if i == old_id else i) for i in ids)
+
+
+def _conf_head_text(conf_path):
+    """[Interface] part of a wg conf (everything before the first [Peer])."""
+    with open(conf_path, 'r', encoding='utf-8', errors='ignore') as fh:
+        text_body = fh.read()
+    head, _blocks = _split_conf_sections(text_body)
+    return '\n'.join(head).rstrip('\n') + '\n'
+
+
+def _conf_head_value(head, key):
+    for line in (head or '').splitlines():
+        s = line.strip()
+        if s.lower().startswith(key.lower()) and '=' in s:
+            return s.split('=', 1)[1].strip()
+    return ''
+
+
+_MOVE_COLS = ('name', 'path', 'address', 'listen_port', 'endpoint_host', 'endpoint_port',
+              'private_key', 'public_key', 'mtu', 'dns', 'post_up', 'post_down')
+
+
+@app.route('/api/iface/<int:iface_id>/move_to_node', methods=['POST'])
+@csrf.exempt
+@admin_required
+def api_iface_move_to_node(iface_id):
+    data = request.get_json(silent=True) or {}
+    iface = db.session.get(InterfaceConfig, iface_id) or abort(404)
+    if getattr(iface, 'node_id', None) is not None or ':' in (iface.name or ''):
+        return jsonify(ok=False, error='not_local', detail='This interface is already on a node.'), 400
+    try:
+        nid = int(data.get('node_id') or 0)
+    except (TypeError, ValueError):
+        nid = 0
+    node = db.session.get(Node, nid) if nid else None
+    if node is None or not getattr(node, 'enabled', True):
+        return jsonify(ok=False, error='node_not_found', detail='Choose an enabled node.'), 400
+
+    dev = iface_devname(iface)
+    if InterfaceConfig.query.filter_by(name=f'n{node.id}:{dev}').first() is not None:
+        return jsonify(ok=False, error='name_taken_on_node',
+                       detail=f'The node already has an interface named {dev}.'), 409
+    try:
+        remote = node_get(node, '/api/interfaces?fast=1', timeout=15)
+    except Exception as exc:
+        return jsonify(ok=False, error='node_unreachable', detail=str(exc)[:300]), 502
+    rows = remote.get('interfaces') if isinstance(remote, dict) else remote
+    for r in rows or []:
+        if isinstance(r, dict) and str(r.get('name') or '') == dev:
+            return jsonify(ok=False, error='name_taken_on_node',
+                           detail=f'The node already has an interface named {dev}.'), 409
+
+    if not _IFACE_MOVE_LOCK.acquire(blocking=False):
+        return jsonify(ok=False, error='move_in_progress'), 409
+    try:
+        with interface_allocation_lock(iface, timeout=60):
+            conf_path = iface.path or f'/etc/wireguard/{dev}.conf'
+            try:
+                head = _conf_head_text(conf_path)
+            except Exception as exc:
+                return jsonify(ok=False, error='conf_unreadable', detail=str(exc)[:300]), 500
+            priv = _valid_wg_key(_conf_head_value(head, 'PrivateKey')) or _valid_wg_key(iface.private_key)
+            if not priv:
+                return jsonify(ok=False, error='private_key_missing'), 500
+
+            # The clients must keep exactly the endpoint they have now.
+            try:
+                frozen_ep = resolve_client_endpoint(iface) or ''
+            except Exception:
+                frozen_ep = ''
+            ep_host, ep_port = _host_port(frozen_ep) if frozen_ep else ('', None)
+
+            _flush_iface_usage(dev)
+            peers = Peer.query.filter_by(iface_id=iface.id).all()
+            if _iface_up(dev):
+                enabled_keys = _wg_peer_keys(dev)
+            else:
+                _h, blocks = _split_conf_sections(open(conf_path, encoding='utf-8', errors='ignore').read())
+                enabled_keys = {pk for pk, _b in blocks if pk}
+
+            payload_peers = []
+            for p in peers:
+                try:
+                    host = _host_peer(p)
+                except Exception:
+                    continue
+                payload_peers.append({
+                    'public_key': p.public_key,
+                    'host_cidr': host,
+                    'endpoint': (getattr(p, 'peer_endpoint', None) or '').strip(),
+                    'persistent_keepalive': int(p.persistent_keepalive or 0),
+                    'enabled': p.public_key in enabled_keys,
+                })
+
+            payload = {
+                'name': dev,
+                'address': iface.address,
+                'listen_port': int(iface.listen_port),
+                'mtu': iface.mtu,
+                'private_key': priv,
+                'peers': payload_peers,
+                'auto_firewall': True,
+            }
+            try:
+                res = node_post(node, '/api/interfaces/import', payload, timeout=240) or {}
+            except requests.HTTPError as exc:
+                body = getattr(getattr(exc, 'response', None), 'text', '') or ''
+                if getattr(getattr(exc, 'response', None), 'status_code', 0) == 404 and 'invalid_interface' not in body:
+                    return jsonify(ok=False, error='node_agent_outdated',
+                                   detail='Update the node agent first (run the node install command again).'), 502
+                return jsonify(ok=False, error='node_import_failed', detail=body[:600] or str(exc)), 502
+            except Exception as exc:
+                return jsonify(ok=False, error='node_import_failed', detail=str(exc)[:600]), 502
+            if not isinstance(res, dict) or res.get('ok') is False:
+                return jsonify(ok=False, error='node_import_failed', detail=str(res)[:600]), 502
+
+            remote_iface = dict(res.get('interface') or {})
+            record = {
+                'state': 'node', 'node_id': node.id, 'name': dev, 'orig_id': iface.id,
+                'local': {c: getattr(iface, c, None) for c in _MOVE_COLS},
+                'conf_head': head, 'private_key': priv,
+                'moved_at': int(time.time()),
+            }
+            record['local']['private_key'] = priv
+            try:
+                mirror = ensure_node_mirror_iface(
+                    node, dev,
+                    remote_iface={
+                        'address': iface.address, 'listen_port': iface.listen_port,
+                        'mtu': iface.mtu, 'dns': iface.dns,
+                        'public_key': remote_iface.get('public_key') or iface.public_key,
+                    },
+                )
+                mirror.dns = iface.dns
+                mirror.mtu = iface.mtu
+                if ep_host and ep_port:
+                    mirror.endpoint_host, mirror.endpoint_port = ep_host, int(ep_port)
+                db.session.flush()
+                record['mirror_id'] = mirror.id
+                Peer.query.filter_by(iface_id=iface.id).update(
+                    {Peer.iface_id: mirror.id, Peer.bytes_offset: 0}, synchronize_session=False)
+                _resellers_swap_iface(iface.id, mirror.id)
+                db.session.delete(iface)
+                db.session.flush()
+                moves = _iface_moves_load()
+                moves[str(record['orig_id'])] = record
+                _iface_moves_save(moves)
+                db.session.commit()
+            except Exception as exc:
+                db.session.rollback()
+                current_app.logger.exception('Interface move to node failed; undoing the node side')
+                try:
+                    node_delete(node, f'/api/iface/{dev}', {'force': True}, timeout=60)
+                except Exception:
+                    current_app.logger.warning('Could not remove %s from node %s', dev, node.id, exc_info=True)
+                return jsonify(ok=False, error='db_update_failed', detail=str(exc)[:300]), 500
+
+        # The local copy stops only after the database points to the node.
+        _iface_down_raw(dev)
+        subprocess.run(['systemctl', 'disable', f'wg-quick@{dev}.service'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+        backup = ''
+        try:
+            if os.path.isfile(conf_path):
+                backup = f'{conf_path}.moved-{int(time.time())}'
+                os.replace(conf_path, backup)
+                os.chmod(backup, 0o600)
+        except Exception:
+            current_app.logger.warning('Could not rename %s', conf_path, exc_info=True)
+        _wg_dump_invalidate()
+        with _NODE_RT_LOCK:
+            _NODE_RT_CACHE.pop(node.id, None)
+        try:
+            logpanel_action('iface_move_to_node', f'{dev} -> node {node.id} ({node.name}); peers={len(payload_peers)}')
+        except Exception:
+            pass
+        return jsonify(ok=True, iface=dev, node_id=node.id, node_name=node.name,
+                       mirror_id=record.get('mirror_id'), peers=res.get('peers'),
+                       disabled=res.get('disabled'), listen_port=int(record['local']['listen_port']),
+                       backup=backup)
+    except InterfaceBusy:
+        return jsonify(ok=False, error='iface_busy', detail='The interface is busy; try again.'), 503
+    finally:
+        _IFACE_MOVE_LOCK.release()
+
+
+@app.route('/api/nodes/<int:nid>/iface/<name>/move_back', methods=['POST'])
+@csrf.exempt
+@admin_required
+def api_iface_move_back(nid, name):
+    node = db.session.get(Node, nid) or abort(404)
+    dev = re.sub(r'[^A-Za-z0-9_.-]', '', str(name or ''))
+    moves = _iface_moves_load()
+    key, rec = None, None
+    for k, v in moves.items():
+        if isinstance(v, dict) and v.get('state') == 'node' and int(v.get('node_id') or 0) == node.id and v.get('name') == dev:
+            key, rec = k, v
+            break
+    if rec is None:
+        return jsonify(ok=False, error='not_moved',
+                       detail='Only interfaces that were moved from the main server can be moved back.'), 400
+    mirror = InterfaceConfig.query.filter_by(name=f'n{node.id}:{dev}').first()
+    if mirror is None:
+        return jsonify(ok=False, error='mirror_missing'), 404
+    if InterfaceConfig.query.filter_by(name=dev).first() is not None or _iface_up(dev):
+        return jsonify(ok=False, error='name_taken_locally',
+                       detail=f'An interface named {dev} already exists on the main server.'), 409
+
+    if not _IFACE_MOVE_LOCK.acquire(blocking=False):
+        return jsonify(ok=False, error='move_in_progress'), 409
+    try:
+        with _NODE_RT_LOCK:
+            _NODE_RT_CACHE.pop(node.id, None)
+        rt = _node_runtime(node, max_age=0, allow_heavy=True)
+        if not rt:
+            return jsonify(ok=False, error='node_unreachable',
+                           detail='The node must be reachable to save the latest usage.'), 502
+        runtime = {pub: v for pub, v in (rt.get('peers') or {}).items() if str(v[0]) == dev}
+        peers = Peer.query.filter_by(iface_id=mirror.id).all()
+        for p in peers:
+            v = runtime.get(p.public_key)
+            if v:
+                try:
+                    _accumulate_peer_usage(p, _usage_live(v[2], v[3]), persist=True)
+                except Exception:
+                    pass
+        db.session.commit()
+
+        loc = dict(rec.get('local') or {})
+        loc['private_key'] = rec.get('private_key') or loc.get('private_key')
+        conf_path = loc.get('path') or f'/etc/wireguard/{dev}.conf'
+        orig_id = int(rec.get('orig_id') or 0)
+        try:
+            kwargs = {c: loc.get(c) for c in _MOVE_COLS}
+            kwargs['name'] = dev
+            kwargs['path'] = conf_path
+            local = InterfaceConfig(**kwargs)
+            if orig_id and db.session.get(InterfaceConfig, orig_id) is None:
+                local.id = orig_id
+            db.session.add(local)
+            db.session.flush()
+        except Exception as exc:
+            db.session.rollback()
+            return jsonify(ok=False, error='db_update_failed', detail=str(exc)[:300]), 500
+
+        head = rec.get('conf_head') or ''
+        if not _valid_wg_key(_conf_head_value(head, 'PrivateKey')):
+            db.session.rollback()
+            return jsonify(ok=False, error='saved_config_missing'), 500
+        body = head.rstrip('\n')
+        for p in peers:
+            if p.public_key in runtime:
+                body += '\n\n' + _peer_conf_block(p).strip('\n')
+        try:
+            _write_conf_atomic(conf_path, _norm_conftext(body))
+            os.chmod(conf_path, 0o600)
+            up = subprocess.run(['wg-quick', 'up', dev], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, timeout=120, check=False)
+            if up.returncode != 0:
+                raise RuntimeError((up.stderr or up.stdout or 'wg-quick up failed').strip()[-600:])
+        except Exception as exc:
+            db.session.rollback()
+            _iface_down_raw(dev)
+            try:
+                os.replace(conf_path, f'{conf_path}.failed-{int(time.time())}')
+            except Exception:
+                pass
+            return jsonify(ok=False, error='local_up_failed', detail=str(exc)[:600]), 500
+
+        subprocess.run(['systemctl', 'enable', f'wg-quick@{dev}.service'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+        try:
+            Peer.query.filter_by(iface_id=mirror.id).update(
+                {Peer.iface_id: local.id, Peer.bytes_offset: 0}, synchronize_session=False)
+            _resellers_swap_iface(mirror.id, local.id)
+            db.session.delete(mirror)
+            if local.id == orig_id:
+                moves.pop(key, None)
+            else:
+                rec.update({'state': 'local', 'local_id': local.id})
+                moves[key] = rec
+            _iface_moves_save(moves)
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            _iface_down_raw(dev)
+            subprocess.run(['systemctl', 'disable', f'wg-quick@{dev}.service'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+            try:
+                os.replace(conf_path, f'{conf_path}.failed-{int(time.time())}')
+            except Exception:
+                pass
+            return jsonify(ok=False, error='db_update_failed', detail=str(exc)[:300]), 500
+
+        for p in peers:
+            if p.public_key not in runtime:
+                try:
+                    _blackhole(_host_peer(p))
+                except Exception:
+                    pass
+        node_note = ''
+        try:
+            node_delete(node, f'/api/iface/{dev}', {'force': True}, timeout=60)
+        except Exception as exc:
+            node_note = f'Could not remove {dev} from the node: {str(exc)[:200]}'
+            current_app.logger.warning(node_note)
+        _wg_dump_invalidate()
+        with _NODE_RT_LOCK:
+            _NODE_RT_CACHE.pop(node.id, None)
+        try:
+            logpanel_action('iface_move_back', f'{dev} <- node {node.id} ({node.name}); peers={len(peers)}')
+        except Exception:
+            pass
+        return jsonify(ok=True, iface=dev, iface_id=local.id, peers=len(peers),
+                       listen_port=int(local.listen_port), warning=node_note)
+    finally:
+        _IFACE_MOVE_LOCK.release()
+
+
+@app.get('/api/iface_moves')
+@admin_required
+def api_iface_moves():
+    out = []
+    for k, v in _iface_moves_load().items():
+        if isinstance(v, dict):
+            out.append({'orig_id': int(k), 'state': v.get('state'), 'node_id': v.get('node_id'),
+                        'name': v.get('name'), 'listen_port': (v.get('local') or {}).get('listen_port'),
+                        'moved_at': v.get('moved_at')})
+    return jsonify(ok=True, moves=out)
+
 
 @app.route('/api/iface/<int:iface_id>', methods=['DELETE'])
 @csrf.exempt
@@ -30955,6 +31365,9 @@ def _create_subscription_peer(target, payload, compensation=None):
         return peer
 
     iface_id = _sub_int(target.get('iface_id'))
+    _mv = _iface_move_redirect(iface_id) if iface_id else None
+    if _mv and 'iface_id' in _mv:
+        iface_id = _mv['iface_id']
     iface = db.session.get(InterfaceConfig, iface_id) if iface_id else None
     if not iface and target.get('iface'):
         iface = InterfaceConfig.query.filter_by(name=(target.get('iface') or '').strip()).first()

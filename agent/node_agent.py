@@ -2778,6 +2778,114 @@ def create_interface():
             detail=str(e),
         ), 500
 
+@app.route('/api/interfaces/import', methods=['POST'])
+@require_api_key
+def import_interface():
+    """Create an interface from an existing one moved here by the panel:
+    same private key (clients keep the server public key), same address and
+    port, and all its peers. Disabled peers are written to the config and
+    removed from the runtime, like /api/peer/<pub>/disable does."""
+    j = request.get_json(silent=True) or {}
+    try:
+        name = _safe_iface_name(j.get('name') or '')
+        address = (j.get('address') or '').strip()
+        listen_port = int(j.get('listen_port') or 0)
+        mtu = int(j.get('mtu')) if str(j.get('mtu') or '').strip() else None
+        private_key = (j.get('private_key') or '').strip()
+        peers_in = j.get('peers') or []
+        if not re.fullmatch(r'[A-Za-z0-9+/]{43}=', private_key):
+            raise ValueError('A valid interface private key is required.')
+        if not isinstance(peers_in, list):
+            raise ValueError('peers must be a list.')
+
+        _validate_new_interface(name, address, listen_port)
+
+        seen_keys, seen_hosts, blocks, disabled = set(), set(), [], []
+        for item in peers_in:
+            if not isinstance(item, dict):
+                continue
+            pub = str(item.get('public_key') or '').strip()
+            if not re.fullmatch(r'[A-Za-z0-9+/]{43}=', pub) or pub in seen_keys:
+                continue
+            try:
+                host = hostPrefix(str(item.get('host_cidr') or '').strip())
+            except Exception:
+                continue
+            if host in seen_hosts:
+                continue
+            seen_keys.add(pub)
+            seen_hosts.add(host)
+            lines = ['', '[Peer]', f'PublicKey = {pub}', f'AllowedIPs = {host}']
+            ep = str(item.get('endpoint') or '').strip()
+            if ep and re.fullmatch(r'[A-Za-z0-9.:\[\]-]+:\d{1,5}', ep):
+                lines.append(f'Endpoint = {ep}')
+            try:
+                ka = int(item.get('persistent_keepalive') or 0)
+            except (TypeError, ValueError):
+                ka = 0
+            if ka > 0:
+                lines.append(f'PersistentKeepalive = {ka}')
+            blocks.append('\n'.join(lines))
+            if item.get('enabled') is False:
+                disabled.append((pub, host))
+
+        post_up, post_down = ('', '')
+        if bool(j.get('auto_firewall', True)):
+            post_up, post_down = _wg_rules(name, address)
+
+        path = _iface_conf_path(name)
+        _write_interface_conf(
+            path, address=address, listen_port=listen_port,
+            private_key=private_key, mtu=mtu,
+            post_up=post_up, post_down=post_down,
+        )
+        with open(path, 'r', encoding='utf-8') as fh:
+            head = fh.read()
+        _write_conf_atomic(path, head.rstrip('\n') + '\n' + '\n'.join(blocks) + '\n')
+
+        proc = subprocess.run(['wg-quick', 'up', name], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, timeout=120, check=False)
+        if proc.returncode != 0:
+            subprocess.run(['wg-quick', 'down', name], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=60, check=False)
+            try:
+                os.replace(path, path + f'.failed-{int(time.time())}')
+            except Exception:
+                pass
+            return jsonify(ok=False, error='interface_up_failed',
+                           detail=((proc.stderr or proc.stdout or '').strip())[-800:]), 500
+
+        subprocess.run(['systemctl', 'enable', f'wg-quick@{name}.service'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+
+        failed_disable = 0
+        for pub, host in disabled:
+            r = subprocess.run(['wg', 'set', name, 'peer', pub, 'remove'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=12, check=False)
+            if r.returncode != 0:
+                failed_disable += 1
+            _route(['add'], host)
+
+        return jsonify(
+            ok=True,
+            interface={
+                'name': name, 'address': address, 'listen_port': listen_port,
+                'mtu': mtu, 'public_key': _pubkey_from_priv(private_key) or None,
+                'is_up': _iface_up(name),
+            },
+            peers=len(blocks), disabled=len(disabled), failed_disable=failed_disable,
+        ), 201
+
+    except ValueError as e:
+        return jsonify(ok=False, error='invalid_interface', detail=str(e)), 400
+    except subprocess.TimeoutExpired as e:
+        return jsonify(ok=False, error='interface_command_timeout', detail=str(e)), 504
+    except Exception as e:
+        app.logger.exception('interface import failed')
+        return jsonify(ok=False, error='interface_import_failed', detail=str(e)), 500
+
+
 @app.route('/api/interfaces')
 @require_api_key
 def interfaces():

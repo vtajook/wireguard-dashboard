@@ -5526,6 +5526,29 @@
           rsz.title = `Change subnet size of ${iface.name} (${cidr})`;
           rsz.disabled = false;
         }
+        let mv = row.querySelector("#iface-move-btn");
+        const movedBack = getScopeId() && (window.__wgIfaceMoves || []).some(
+          (m) => m.state === "node" && String(m.node_id) === String(getScopeId()) && m.name === iface.name,
+        );
+        if (getScopeId() && !movedBack) {
+          mv?.remove();
+        } else {
+          if (!mv) {
+            mv = document.createElement("button");
+            mv.id = "iface-move-btn";
+            mv.className = "iface-action-btn";
+            mv.type = "button";
+            row.insertBefore(mv, del);
+          }
+          mv.dataset.mode = getScopeId() ? "back" : "to-node";
+          mv.innerHTML = getScopeId()
+            ? `<i class="fas fa-arrow-rotate-left" aria-hidden="true"></i><span>Move back to main server</span>`
+            : `<i class="fas fa-right-left" aria-hidden="true"></i><span>Move to node</span>`;
+          mv.title = getScopeId()
+            ? `Move ${iface.name} and all its peers back to the main server`
+            : `Move ${iface.name} and all its peers to a node (configs stay the same)`;
+          mv.disabled = false;
+        }
         let cln = row.querySelector("#iface-clean-expired-btn");
         if (getScopeId()) {
           cln?.remove();
@@ -5550,6 +5573,7 @@
       row?.querySelector("#iface-delete-btn")?.remove();
       row?.querySelector("#iface-resize-btn")?.remove();
       row?.querySelector("#iface-clean-expired-btn")?.remove();
+      row?.querySelector("#iface-move-btn")?.remove();
     }
 
     const createBtn = $("#create-peer-btn");
@@ -6456,6 +6480,90 @@
     } catch (err) {
       toastSafe(`Delete expired failed: ${err.message || err}`, "error");
     } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function wgpLoadIfaceMoves() {
+    try {
+      const r = await fetch("/api/iface_moves", { credentials: "same-origin", cache: "no-store" });
+      const j = await r.json().catch(() => ({}));
+      window.__wgIfaceMoves = Array.isArray(j.moves) ? j.moves : [];
+    } catch (_) {
+      window.__wgIfaceMoves = window.__wgIfaceMoves || [];
+    }
+  }
+
+  async function wgpIfaceMove(e) {
+    const btn = e.target.closest?.("#iface-move-btn");
+    if (!btn) return;
+    const iface = findIfaceById(SELECTED_IFACE_ID);
+    if (!iface) return;
+    const ask = (o, fb) => (window.wgConfirm ? window.wgConfirm(o) : Promise.resolve(fb()));
+    const back = btn.dataset.mode === "back";
+    let url, body = {}, title, text;
+    if (back) {
+      const nid = getScopeId();
+      url = `/api/nodes/${encodeURIComponent(nid)}/iface/${encodeURIComponent(iface.name)}/move_back`;
+      title = `Move ${iface.name} back to the main server`;
+      text = `${iface.name} and all its peers come back to the main server with the same keys, addresses and usage. Peers stay connected only after the Iran relay forwards port ${iface.listen_port || ""} to the main server again.`;
+    } else {
+      const opts = [...(document.getElementById("peer-scope")?.options || [])]
+        .filter((o) => o.value && o.value !== "local")
+        .map((o) => ({ id: o.value, name: (o.textContent || "").trim() }));
+      if (!opts.length) {
+        toastSafe("Add a node first (Nodes → Add node).", "error");
+        return;
+      }
+      let node = opts[0];
+      if (opts.length > 1) {
+        const list = opts.map((o, i) => `${i + 1}) ${o.name}`).join("   ");
+        const pick = await ask(
+          { title: "Which node?", body: `Enter the number of the node: ${list}`, value: "1", okText: "Next" },
+          () => prompt(`Node number: ${list}`, "1"),
+        );
+        if (pick == null || pick === false) return;
+        const idx = Number(String(pick === true ? "1" : pick)
+          .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+          .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).trim()) - 1;
+        if (!opts[idx]) {
+          toastSafe("Invalid node number.", "error");
+          return;
+        }
+        node = opts[idx];
+      }
+      url = `/api/iface/${encodeURIComponent(iface.id)}/move_to_node`;
+      body = { node_id: Number(node.id) };
+      title = `Move ${iface.name} to ${node.name}`;
+      text = `${iface.name} and all its peers (keys, addresses, limits and usage) move to ${node.name}. Client configs do not change. Right after this, point port ${iface.listen_port || ""} on the Iran relays to ${node.name}; until then these peers are disconnected.`;
+    }
+    const ok = await ask({ title, body: text, okText: back ? "Move back" : "Move" }, () => confirm(text));
+    if (!ok) return;
+    btn.disabled = true;
+    const loader = toastSafe(`${title}…`, "info", true);
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.ok === false) throw new Error(j.detail || j.error || `HTTP ${r.status}`);
+      toastSafe(
+        back
+          ? `${iface.name} is back on the main server (${j.peers} peers). Point port ${j.listen_port} on the Iran relays to the main server.`
+          : `${iface.name} moved to ${j.node_name} (${j.peers} peers). Now point port ${j.listen_port} on the Iran relays to ${j.node_name}.`,
+        "success",
+      );
+      if (j.warning) toastSafe(j.warning, "warning");
+      await wgpLoadIfaceMoves();
+      await refreshInterfacesUI({ force: true });
+      await refreshPeers?.({ abortPrev: true });
+    } catch (err) {
+      toastSafe(`Move failed: ${err.message || err}`, "error");
+    } finally {
+      try { loader?.remove?.(); } catch (_) {}
       btn.disabled = false;
     }
   }
@@ -7680,6 +7788,8 @@
       wgpInitBulk(peersCont);
       document.addEventListener("click", wgpIfaceResize);
       document.addEventListener("click", wgpIfaceCleanExpired);
+      document.addEventListener("click", wgpIfaceMove);
+      wgpLoadIfaceMoves().then(() => { try { refreshInterfacesUI({ force: true }); } catch (_) {} });
     }
 
     refreshPeers();

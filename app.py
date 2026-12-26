@@ -18780,7 +18780,30 @@ def node_iface_delete(nid, name):
 @app.route('/api/iface/<int:iid>', methods=['GET', 'POST'])
 @require_api_key_or_login
 def iface_settings(iid):
-    iface = db.session.get(InterfaceConfig, iid) or abort(404)
+    iface = db.session.get(InterfaceConfig, iid)
+    if iface is None:
+        # An interface moved to a node still answers under its old id.
+        rec = _iface_moves_load().get(str(iid))
+        mirror = None
+        if isinstance(rec, dict) and rec.get('state') == 'node':
+            mirror = InterfaceConfig.query.filter_by(
+                name=f"n{int(rec.get('node_id') or 0)}:{rec.get('name')}").first()
+        if mirror is None:
+            abort(404)
+        if request.method != 'GET':
+            return jsonify(ok=False, error='remote_interface',
+                           detail='This interface was moved to a node. Change it from the node view.'), 400
+        try:
+            ep = _endpoint_default_payload(mirror)
+        except Exception:
+            ep = {}
+        return jsonify(
+            ok=True, id=iid, name=rec.get('name'), path=None,
+            address=mirror.address, listen_port=mirror.listen_port,
+            dns=mirror.dns, mtu=mirror.mtu, is_up=True,
+            moved_to_node=int(rec.get('node_id') or 0),
+            **{k: v for k, v in ep.items() if k not in ('iface_id', 'iface', 'listen_port', 'scope', 'node_id', 'node')},
+        )
 
     if (
         getattr(iface, 'node_id', None) is not None

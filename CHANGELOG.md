@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — GET /api/iface/<old id> for moved interfaces (2.6.5)
+
+- `GET /api/iface/<id>` answers for an interface that was moved to a node (old id and name, address, port, client endpoint), for bots that read interface details by id.
+
 ## 2026-12-26 — bots find moved interfaces by name (2.6.4)
 
 - `/api/get-interfaces` keeps listing an interface that was moved to a node under its old id and name (with `moved_to_node`), so bots that look up "wg1" by name keep creating users; the create request goes to the node. `/api/iface/<old id>/available_ips` answers for the moved interface too.

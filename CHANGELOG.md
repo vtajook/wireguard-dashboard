@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — plan length shown next to days left (2.8.5)
+
+- Users list: the timer shows the plan length and the days left together, e.g. "90/23 days left" = a 90-day plan with 23 days left ("۹۰/۲۳ روز مانده" in Persian).
+
 ## 2026-12-27 — main server: same fix for configs that connect but pass no data (2.8.4)
 
 - The main server now also removes, every minute, any blackhole route on an address that belongs to an active user (same problem as 2.8.3 on nodes: a new user getting the address of a disabled or deleted one). Blocked users stay blocked.

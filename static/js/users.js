@@ -1492,6 +1492,12 @@
     const d = Math.floor(ttl / 86400);
     const h = Math.floor((ttl % 86400) / 3600);
     const m = Math.floor((ttl % 3600) / 60);
+    // plan length / days left, e.g. "90/23 days left" = 90-day plan, 23 days left
+    const capD = Math.round(capSec / 86400);
+    if (capD >= 1) {
+      if (d > 0) return `${capD}/${d} days left`;
+      return h > 0 ? `${capD}/0 · ${h}h ${m}m left` : `${capD}/0 · ${Math.max(1, m)}m left`;
+    }
     if (d > 0) return `${d}d ${h}h left`;
     if (h > 0) return `${h}h ${m}m left`;
     return `${Math.max(1, m)}m left`;

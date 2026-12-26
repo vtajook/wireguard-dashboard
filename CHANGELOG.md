@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node users page showed everyone offline (2.6.6)
+
+- Node agent: online detection pinged every peer one after another (about a second for each offline peer), so on a busy node the peer list took longer than the panel waited and every user showed offline with 0 online. Now only peers with a recent handshake are pinged, in parallel. Update the node from Update Center.
+- Panel waits up to 20 s for a node's peer list.
+
 ## 2026-12-26 — GET /api/iface/<old id> for moved interfaces (2.6.5)
 
 - `GET /api/iface/<id>` answers for an interface that was moved to a node (old id and name, address, port, client endpoint), for bots that read interface details by id.

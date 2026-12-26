@@ -19901,7 +19901,7 @@ def node_peers(nid):
                 iface = parts[1]
 
         try:
-            node_data = node_get(n, '/api/peers' + (f'?iface={iface}' if iface else '')) or {}
+            node_data = node_get(n, '/api/peers' + (f'?iface={iface}' if iface else ''), timeout=20) or {}
             runtime = {p.get('public_key'): p for p in (node_data.get('peers') or [])}
         except Exception as e:
             current_app.logger.debug("node_get peers failed for node %s: %s", n.id, e)

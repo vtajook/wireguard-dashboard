@@ -3170,24 +3170,6 @@ def peers():
                 and hs_age <= HANDSHAKE_WINDOW
             )
 
-            probed = False
-
-            if probe_first:
-                probed = True
-                ping_ok = _node_ping_peer(iface, allowed_ips)
-
-                if ping_ok:
-                    online = True
-                    reason = 'probe'
-                else:
-                    online = bool(handshake_fallback and hs_fresh)
-                    reason = 'handshake' if online else 'probe_failed'
-            else:
-                online = bool(hs_fresh)
-                reason = 'handshake' if hs_fresh else 'none'
-
-            status = 'online' if online else 'offline'
-
             peers.append({
                 'id': peer_pub,
                 'iface': iface,
@@ -3201,10 +3183,47 @@ def peers():
                 'tx_mib': round(tx_bytes / 1048576.0, 2),
                 'latest_handshake': hs,
                 'latest_handshake_age': hs_age,
+                '_hs_fresh': hs_fresh,
+            })
+
+        # Online state. Pinging every peer one by one took about a second per
+        # offline peer, so with hundreds of peers the request outlived the
+        # panel's timeout and every peer showed offline. Only peers that did a
+        # handshake recently can be online; those are pinged in parallel.
+        recent = 300
+        to_probe = []
+        if probe_first:
+            for row in peers:
+                age = row.get('latest_handshake_age')
+                if age is not None and age <= max(recent, HANDSHAKE_WINDOW):
+                    to_probe.append(row)
+        ping_ok = {}
+        if to_probe:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(64, len(to_probe))) as pool:
+                futs = {pool.submit(_node_ping_peer, r['iface'], r['allowed_ips']): r['public_key'] for r in to_probe}
+                for fut, pub in futs.items():
+                    try:
+                        ping_ok[pub] = bool(fut.result(timeout=5))
+                    except Exception:
+                        ping_ok[pub] = False
+        for row in peers:
+            hs_fresh = bool(row.pop('_hs_fresh', False))
+            if probe_first:
+                if ping_ok.get(row['public_key']):
+                    online, reason = True, 'probe'
+                else:
+                    online = bool(handshake_fallback and hs_fresh)
+                    reason = 'handshake' if online else 'probe_failed'
+            else:
+                online = hs_fresh
+                reason = 'handshake' if hs_fresh else 'none'
+            status = 'online' if online else 'offline'
+            row.update({
                 'conn_status': status,
                 'connection_status': status,
                 'conn_reason': reason,
-                'conn_probe': bool(probed),
+                'conn_probe': bool(probe_first and row['public_key'] in ping_ok),
                 'status': status,
             })
 

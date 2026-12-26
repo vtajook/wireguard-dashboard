@@ -16714,10 +16714,46 @@ def _fu_apply_preset_once():
         app.logger.warning('fair-use preset failed', exc_info=True)
 
 
+def _heal_local_blackholes():
+    """Remove blackhole routes on this server for addresses that belong to an
+    ACTIVE peer in the live WireGuard runtime. Disabled peers are not in the
+    runtime, so their blackholes stay. A stale blackhole (left by a disabled
+    or deleted user whose address went to a new user) makes the config
+    handshake but pass no data."""
+    try:
+        out = subprocess.run(['wg', 'show', 'all', 'allowed-ips'], capture_output=True,
+                             text=True, timeout=15).stdout or ''
+        active = set()
+        for line in out.splitlines():
+            for tok in line.split()[2:]:
+                if tok.endswith('/32') or tok.endswith('/128'):
+                    active.add(tok.rsplit('/', 1)[0])
+        if not active:
+            return []
+        removed = []
+        for fam in ('-4', '-6'):
+            bh = subprocess.run(['ip', fam, 'route', 'show', 'type', 'blackhole'], capture_output=True,
+                                text=True, timeout=15).stdout or ''
+            for line in bh.splitlines():
+                tok = line.split()
+                if not tok:
+                    continue
+                dest = tok[1] if tok[0] == 'blackhole' and len(tok) > 1 else tok[0]
+                if dest.rsplit('/', 1)[0] in active:
+                    subprocess.run(['ip', fam, 'route', 'del', 'blackhole', dest], capture_output=True, timeout=10)
+                    removed.append(dest)
+        if removed:
+            app.logger.warning('removed stale blackhole routes of active peers: %s', ', '.join(removed[:50]))
+        return removed
+    except Exception:
+        return []
+
+
 def _fu_loop():
     first = True
     _fu_apply_preset_once()
     while True:
+        _heal_local_blackholes()
         try:
             _fu_tick(first=first)
             first = False

@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — main server: same fix for configs that connect but pass no data (2.8.4)
+
+- The main server now also removes, every minute, any blackhole route on an address that belongs to an active user (same problem as 2.8.3 on nodes: a new user getting the address of a disabled or deleted one). Blocked users stay blocked.
+
 ## 2026-12-26 — node: new configs that connect but pass no data (2.8.3)
 
 - Node agent: when a user was disabled, the node blocked their address (blackhole route). If that address was later given to a new user, or the user was turned back on another way, the block stayed: the config showed a handshake but no data. The node now removes the block when a user is added, and every minute removes any block on an address that belongs to an active user (existing broken configs heal by themselves after the node update).

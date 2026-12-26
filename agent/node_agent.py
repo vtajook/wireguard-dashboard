@@ -44,22 +44,50 @@ def require_api_key(f):
     return inner
 
 
-def _public_ipv4():
+# The public IPs were looked up on the internet on every /api/interfaces and
+# /api/health call (2 s timeout each), which slowed every panel page that
+# shows this node. They are cached now (1 h; 5 min after a failed lookup).
+_PUBIP_CACHE = {}
+
+
+def _route_src_ip(version):
     try:
-        value = requests.get('https://api.ipify.org', timeout=2).text.strip()
-        parsed = ipa.ip_address(value)
-        return str(parsed) if parsed.version == 4 else None
+        target = '1.1.1.1' if version == 4 else '2606:4700:4700::1111'
+        out = subprocess.check_output(['ip', f'-{version}', 'route', 'get', target],
+                                      stderr=subprocess.DEVNULL, timeout=2).decode()
+        m = re.search(r'\bsrc\s+(\S+)', out)
+        if m:
+            ip = ipa.ip_address(m.group(1))
+            if ip.version == version and not ip.is_private:
+                return str(ip)
     except Exception:
-        return None
+        pass
+    return None
+
+
+def _cached_public_ip(version, url):
+    now = time.time()
+    hit = _PUBIP_CACHE.get(version)
+    if hit and now < hit[1]:
+        return hit[0]
+    value = None
+    try:
+        parsed = ipa.ip_address(requests.get(url, timeout=2).text.strip())
+        value = str(parsed) if parsed.version == version else None
+    except Exception:
+        value = None
+    if not value:
+        value = _route_src_ip(version)
+    _PUBIP_CACHE[version] = (value, now + (3600 if value else 300))
+    return value
+
+
+def _public_ipv4():
+    return _cached_public_ip(4, 'https://api.ipify.org')
 
 
 def _public_ipv6():
-    try:
-        value = requests.get('https://api6.ipify.org', timeout=2).text.strip()
-        parsed = ipa.ip_address(value)
-        return str(parsed) if parsed.version == 6 else None
-    except Exception:
-        return None
+    return _cached_public_ip(6, 'https://api6.ipify.org')
 
 def _private_networks() -> list[str]:
 

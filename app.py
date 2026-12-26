@@ -19887,6 +19887,9 @@ def iface_updown(iid, action):
             is_up=_iface_up(dev),
         ), 500
 
+_NODE_PAGE_META = {}
+
+
 @app.route('/api/nodes/<int:nid>/peers', methods=['GET', 'POST'])
 @admin_required
 def node_peers(nid):
@@ -19906,7 +19909,7 @@ def node_peers(nid):
         runtime = {}
         rt = None
         try:
-            rt = _node_runtime(n, max_age=10, allow_heavy=False)
+            rt = _node_runtime(n, max_age=20, allow_heavy=False)
         except Exception:
             rt = None
         if rt and isinstance(rt.get('peers'), dict):
@@ -19936,19 +19939,25 @@ def node_peers(nid):
                 current_app.logger.debug("node_get peers failed for node %s: %s", n.id, e)
                 runtime = {}
 
-        try:
-            ifaces = node_get(n, '/api/interfaces?fast=1') or []
-            if isinstance(ifaces, dict):
-                ifaces = ifaces.get('interfaces') or []
-            port_by_name = {i.get('name'): i.get('listen_port') for i in ifaces if isinstance(i, dict)}
-        except Exception:
-            port_by_name = {}
-
-        try:
-            h = node_get(n, '/api/health') or {}
-            node_pub_ip = (h.get('public_ipv4') or '').strip()
-        except Exception:
-            node_pub_ip = ''
+        # Ports and the public IP of the node change rarely: cache them for a
+        # minute instead of two extra node requests on every page load.
+        _meta = _NODE_PAGE_META.get(n.id)
+        if _meta and time.monotonic() - _meta[0] < 60:
+            port_by_name, node_pub_ip = _meta[1], _meta[2]
+        else:
+            try:
+                ifaces = node_get(n, '/api/interfaces?fast=1', timeout=8) or []
+                if isinstance(ifaces, dict):
+                    ifaces = ifaces.get('interfaces') or []
+                port_by_name = {i.get('name'): i.get('listen_port') for i in ifaces if isinstance(i, dict)}
+            except Exception:
+                port_by_name = {}
+            try:
+                h = node_get(n, '/api/health', timeout=8) or {}
+                node_pub_ip = (h.get('public_ipv4') or '').strip()
+            except Exception:
+                node_pub_ip = ''
+            _NODE_PAGE_META[n.id] = (time.monotonic(), port_by_name, node_pub_ip)
 
         q = Peer.query.join(InterfaceConfig, Peer.iface_id == InterfaceConfig.id)
         if iface:
@@ -23362,7 +23371,7 @@ def _peers_full_list_for_node(nid, iface_name=''):
         gen = _peers_cache_gen()
     except Exception:
         gen = None
-    if hit and time.monotonic() - hit[1] < 8 and hit[2] == gen:
+    if hit and time.monotonic() - hit[1] < 25 and hit[2] == gen:
         return hit[0]
     fn = getattr(node_peers, '__wrapped__', node_peers)
     path = f'/api/nodes/{int(nid)}/peers' + (f'?iface={quote(str(iface_name), safe="")}' if iface_name else '')

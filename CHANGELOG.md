@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node pages load fast (2.6.8)
+
+- Node agent: the public IPv4/IPv6 were looked up on the internet on every `/api/interfaces` and `/api/health` call (2 s timeout each, longer when the lookup site is blocked); they are cached now (1 hour; falls back to the server's own address). Update the node.
+- Panel: the node's ports and public IP are cached for a minute on the users page, and the node peer list is reused for 25 s (any change still refreshes it), so changing a filter or sort is instant.
+
 ## 2026-12-26 — node users page: fast, real online count (2.6.7)
 
 - The node users page now reads online state and counters from the node's light runtime view (last handshake within 3 minutes = online, like the main server) instead of asking the node to ping every user. The page loads quickly and shows who is online. Old node agents without the runtime view still use the old way.

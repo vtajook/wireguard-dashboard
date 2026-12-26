@@ -16388,7 +16388,7 @@ FAIR_USE_STATE_FILE = os.path.join(app.instance_path, 'fair_use_state.json')
 #                 from the start of the service)
 # mode 'plan':    the limit is multiplied by the months of the plan
 #                 (3 months = 3 x 100 GB), counted over the whole plan
-_FU_DEFAULTS = {'enabled': False, 'threshold_gb': 100.0, 'rate_mbit': 10.0, 'mode': 'monthly'}
+_FU_DEFAULTS = {'enabled': False, 'threshold_gb': 100.0, 'rate_mbit': 10.0, 'mode': 'monthly', 'tiers': []}
 FAIR_USE_MONTHS_FILE = os.path.join(app.instance_path, 'fair_use_months.json')
 _FU_MONTH = {}            # peer id -> [anchor, month index, usage at month start]
 _FU_APPLIED = {}          # (node_id or None, dev) -> (frozenset(ips), rate, applied_at)
@@ -16404,7 +16404,39 @@ def _fu_clean(d):
     except (TypeError, ValueError):
         pass
     out['mode'] = 'plan' if str(d.get('mode')) == 'plan' else 'monthly'
+    # Steps: [{'gb': 100, 'mbit': 5}, {'gb': 150, 'mbit': 2}, ...]; the more a
+    # user downloaded, the lower the speed. The first step is threshold/rate.
+    tiers = []
+    raw = d.get('tiers')
+    if isinstance(raw, list) and raw:
+        for t in raw[:6]:
+            try:
+                gb = round(max(1.0, min(100000.0, float(t.get('gb')))), 2)
+                mb = round(max(0.5, min(10000.0, float(t.get('mbit')))), 2)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            tiers.append({'gb': gb, 'mbit': mb})
+    if not tiers:
+        tiers = [{'gb': out['threshold_gb'], 'mbit': out['rate_mbit']}]
+    seen, uniq = set(), []
+    for t in sorted(tiers, key=lambda t: t['gb']):
+        if t['gb'] not in seen:
+            seen.add(t['gb'])
+            uniq.append(t)
+    out['tiers'] = uniq
+    out['threshold_gb'] = uniq[0]['gb']
+    out['rate_mbit'] = uniq[0]['mbit']
     return out
+
+
+def _fu_rate_for(used_bytes, mult, tiers):
+    """Speed (Mbit/s) for this usage: the step with the highest limit that
+    was passed; None = not limited."""
+    rate = None
+    for t in tiers:
+        if used_bytes >= t['gb'] * 1073741824 * mult:
+            rate = t['mbit']
+    return rate
 
 
 def _fu_plan_months(p):
@@ -16457,7 +16489,10 @@ def _fu_settings():
 
 def _fu_save(data):
     cur = _fu_settings()
-    cur.update({k: v for k, v in (data or {}).items() if k in _FU_DEFAULTS})
+    data = dict(data or {})
+    if 'tiers' not in data and ('threshold_gb' in data or 'rate_mbit' in data):
+        data['tiers'] = []          # one-step form: rebuild the steps from it
+    cur.update({k: v for k, v in data.items() if k in _FU_DEFAULTS})
     clean = _fu_clean(cur)
     tmp = FAIR_USE_FILE + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
@@ -16487,16 +16522,21 @@ def _fu_limited_ids():
     return _FU_IDS_CACHE['ids']
 
 
-def tc_rate_limit_script(dev, ips, rate_mbit):
-    """tc batch lines that police each IP to rate_mbit in both directions
-    (egress = download to the user, ingress = upload). IPv4 uses a u32 hash
+def _tc_police(rate):
+    rate = float(rate)
+    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
+    return f'action police rate {int(round(rate * 1000))}kbit burst {burst_kb}k mtu 64k drop'  # mtu: GSO super-packets
+
+
+def tc_rate_limit_script(dev, ips, rate_mbit=None):
+    """tc batch lines that police each IP in both directions (egress =
+    download to the user, ingress = upload). ips: list of IPs (all at
+    rate_mbit) or {ip: rate_mbit} for per-user speeds. IPv4 uses a u32 hash
     on the last address byte, so hundreds of limited users stay cheap."""
     lines = []          # the caller removes the old clsact first
     if not ips:
         return lines
-    rate = float(rate_mbit)
-    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
-    pol = f'action police rate {rate:g}mbit burst {burst_kb}k mtu 64k drop'  # mtu: GSO super-packets
+    rates = dict(ips) if isinstance(ips, dict) else {ip: rate_mbit for ip in ips}
     lines += [
         f'qdisc add dev {dev} clsact',
         f'filter add dev {dev} egress prio 10 handle 1: protocol ip u32 divisor 256',
@@ -16505,10 +16545,11 @@ def tc_rate_limit_script(dev, ips, rate_mbit):
         f'filter add dev {dev} ingress prio 10 protocol ip u32 ht 800:: match ip src 0.0.0.0/0 hashkey mask 0x000000ff at 12 link 1:',
     ]
     import ipaddress as _ipa
-    for raw in sorted(set(ips)):
+    for raw in sorted(rates):
         try:
             ip = _ipa.ip_address(str(raw).split('/')[0])
-        except ValueError:
+            pol = _tc_police(rates[raw])
+        except (ValueError, TypeError):
             continue
         if ip.version == 4:
             b = format(int(ip) & 0xff, 'x')
@@ -16520,7 +16561,7 @@ def tc_rate_limit_script(dev, ips, rate_mbit):
     return lines
 
 
-def _fu_tc_apply(dev, ips, rate_mbit):
+def _fu_tc_apply(dev, ips, rate_mbit=None):
     subprocess.run(['tc', 'qdisc', 'del', 'dev', dev, 'clsact'], capture_output=True, timeout=15)
     lines = tc_rate_limit_script(dev, ips, rate_mbit)
     if not lines:
@@ -16541,7 +16582,6 @@ def _fu_has_clsact(dev):
 
 def _fu_tick(first=False):
     s = _fu_settings()
-    limit_bytes = int(s['threshold_gb'] * 1073741824)
     if first and not _FU_MONTH:
         try:
             with open(FAIR_USE_MONTHS_FILE, 'r', encoding='utf-8') as fh:
@@ -16552,12 +16592,13 @@ def _fu_tick(first=False):
             pass
     now_s = int(time.time())
     seen = set()
-    desired = {}          # (node_id, dev) -> set(ips)
+    desired = {}          # (node_id, dev) -> {ip: rate_mbit}
+    tiers = s.get('tiers') or [{'gb': s['threshold_gb'], 'mbit': s['rate_mbit']}]
     limited_ids = []
     with app.app_context():
         ifaces = {i.id: i for i in InterfaceConfig.query.all()}
         for i in ifaces.values():
-            desired.setdefault((getattr(i, 'node_id', None), iface_devname(i)), set())
+            desired.setdefault((getattr(i, 'node_id', None), iface_devname(i)), {})
         if s['enabled']:
             _wg_dump_invalidate()
             for p in Peer.query.filter(Peer.status == 'online').all():
@@ -16570,21 +16611,22 @@ def _fu_tick(first=False):
                     used = int(p.used_bytes_total or 0)
                 seen.add(p.id)
                 if s['mode'] == 'plan':
-                    if used < limit_bytes * _fu_plan_months(p):
-                        continue
-                elif _fu_month_usage(p, used, now_s) < limit_bytes:
+                    rate = _fu_rate_for(used, _fu_plan_months(p), tiers)
+                else:
+                    rate = _fu_rate_for(_fu_month_usage(p, used, now_s), 1, tiers)
+                if rate is None:
                     continue
                 try:
                     ip = _host_peer(p).split('/')[0]
                 except Exception:
                     continue
-                desired[(getattr(i, 'node_id', None), iface_devname(i))].add(ip)
+                desired[(getattr(i, 'node_id', None), iface_devname(i))][ip] = rate
                 limited_ids.append(p.id)
             db.session.rollback()
         now = time.time()
         for (nid, dev), ips in desired.items():
             key = (nid, dev)
-            want = (frozenset(ips), float(s['rate_mbit']))
+            want = (frozenset(ips.items()), 0.0)
             prev = _FU_APPLIED.get(key)
             same = prev is not None and (prev[0], prev[1]) == want
             if nid is None:
@@ -16595,7 +16637,7 @@ def _fu_tick(first=False):
                 if not ips and prev is None and not first and not _fu_has_clsact(dev):
                     _FU_APPLIED[key] = (*want, now)
                     continue
-                ok, err = _fu_tc_apply(dev, ips, s['rate_mbit'])
+                ok, err = _fu_tc_apply(dev, ips)
                 if ok:
                     _FU_APPLIED[key] = (*want, now)
                 else:
@@ -16609,7 +16651,12 @@ def _fu_tick(first=False):
                 if n is None or not getattr(n, 'enabled', True):
                     continue
                 try:
-                    node_post(n, '/api/ratelimit', {'iface': dev, 'ips': sorted(ips), 'rate_mbit': s['rate_mbit']}, timeout=30)
+                    # 'limits' = per-user speeds (new agents); 'ips'/'rate_mbit'
+                    # = old agents (one speed: the lowest one in use)
+                    node_post(n, '/api/ratelimit', {
+                        'iface': dev, 'limits': {ip: r for ip, r in sorted(ips.items())},
+                        'ips': sorted(ips), 'rate_mbit': min(ips.values()) if ips else s['rate_mbit'],
+                    }, timeout=30)
                     _FU_APPLIED[key] = (*want, now)
                 except Exception:
                     _FU_APPLIED[key] = (None, -1.0, now)

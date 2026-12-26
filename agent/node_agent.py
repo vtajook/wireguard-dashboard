@@ -459,16 +459,21 @@ def _route(cmd, cidr):
     except Exception:
         pass
 
-def tc_rate_limit_script(dev, ips, rate_mbit):
-    """tc batch lines that police each IP to rate_mbit in both directions
-    (egress = download to the user, ingress = upload). IPv4 uses a u32 hash
+def _tc_police(rate):
+    rate = float(rate)
+    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
+    return f'action police rate {int(round(rate * 1000))}kbit burst {burst_kb}k mtu 64k drop'  # mtu: GSO super-packets
+
+
+def tc_rate_limit_script(dev, ips, rate_mbit=None):
+    """tc batch lines that police each IP in both directions (egress =
+    download to the user, ingress = upload). ips: list of IPs (all at
+    rate_mbit) or {ip: rate_mbit} for per-user speeds. IPv4 uses a u32 hash
     on the last address byte, so hundreds of limited users stay cheap."""
     lines = []          # the caller removes the old clsact first
     if not ips:
         return lines
-    rate = float(rate_mbit)
-    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
-    pol = f'action police rate {rate:g}mbit burst {burst_kb}k mtu 64k drop'  # mtu: GSO super-packets
+    rates = dict(ips) if isinstance(ips, dict) else {ip: rate_mbit for ip in ips}
     lines += [
         f'qdisc add dev {dev} clsact',
         f'filter add dev {dev} egress prio 10 handle 1: protocol ip u32 divisor 256',
@@ -477,10 +482,11 @@ def tc_rate_limit_script(dev, ips, rate_mbit):
         f'filter add dev {dev} ingress prio 10 protocol ip u32 ht 800:: match ip src 0.0.0.0/0 hashkey mask 0x000000ff at 12 link 1:',
     ]
     import ipaddress as _ipa
-    for raw in sorted(set(ips)):
+    for raw in sorted(rates):
         try:
             ip = _ipa.ip_address(str(raw).split('/')[0])
-        except ValueError:
+            pol = _tc_police(rates[raw])
+        except (ValueError, TypeError):
             continue
         if ip.version == 4:
             b = format(int(ip) & 0xff, 'x')
@@ -490,6 +496,7 @@ def tc_rate_limit_script(dev, ips, rate_mbit):
             lines.append(f'filter add dev {dev} egress prio 20 protocol ipv6 u32 match ip6 dst {ip}/128 {pol}')
             lines.append(f'filter add dev {dev} ingress prio 20 protocol ipv6 u32 match ip6 src {ip}/128 {pol}')
     return lines
+
 
 
 @app.post('/api/ratelimit')
@@ -506,8 +513,20 @@ def ratelimit_apply():
     except (TypeError, ValueError):
         return jsonify(ok=False, error='bad_rate'), 400
     ips = [str(x) for x in (d.get('ips') or [])][:20000]
+    limits = d.get('limits')
+    if isinstance(limits, dict) and limits:
+        # per-user speeds (stepped limits)
+        target = {}
+        for ip, r in list(limits.items())[:20000]:
+            try:
+                target[str(ip)] = max(0.5, min(10000.0, float(r)))
+            except (TypeError, ValueError):
+                continue
+        ips = list(target)
+    else:
+        target = ips
     subprocess.run(['tc', 'qdisc', 'del', 'dev', dev, 'clsact'], capture_output=True, timeout=15)
-    lines = tc_rate_limit_script(dev, ips, rate)
+    lines = tc_rate_limit_script(dev, target, rate)
     if not lines:
         return jsonify(ok=True, limited=0)
     r = subprocess.run(['tc', '-force', '-batch', '-'], input='\n'.join(lines) + '\n',

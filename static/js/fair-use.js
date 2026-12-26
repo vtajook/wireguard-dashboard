@@ -44,17 +44,15 @@
         <p class="wgp-su-help">When on, every user whose download passed the limit below is slowed down to the chosen speed. When off, nobody is limited. Checked every minute.</p>
         <p class="wgp-su-stats"><b>${Number(data.limited_now || 0)}</b> users limited right now</p>
         <label class="wgp-su-row"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''}> <span>Enabled (applies to all users)</span></label>
-        <label class="wgp-su-field"><span>Limit after this much usage (GB)</span>
-          <input name="threshold_gb" class="input" inputmode="decimal" list="wgp-fu-gb" value="${Number(s.threshold_gb || 100)}">
-          <datalist id="wgp-fu-gb"><option value="50"><option value="100"><option value="150"><option value="200"><option value="300"><option value="500"></datalist></label>
+        <div class="wgp-su-field"><span>Steps: after this usage (GB) → this speed (Mbit/s)</span>
+          <div class="wgp-fu-tiers" data-tiers></div>
+          <button type="button" class="btn secondary" data-add-tier><i class="fas fa-plus" aria-hidden="true"></i><span>Add step</span></button>
+          <small class="wgp-su-help">The more a user downloads, the lower the speed. Example: 70 GB → 3, 100 GB → 2, 130 GB → 1.5. Decimals allowed (min 0.5).</small></div>
         <label class="wgp-su-field"><span>How the limit counts</span>
           <select name="mode" class="input">
             <option value="monthly" ${s.mode !== 'plan' ? 'selected' : ''}>Per month: resets every 30 days from the start of the plan</option>
             <option value="plan" ${s.mode === 'plan' ? 'selected' : ''}>Whole plan: limit × months (3 months = 3 × limit)</option>
           </select></label>
-        <label class="wgp-su-field"><span>Speed after the limit (Mbit/s)</span>
-          <input name="rate_mbit" class="input" inputmode="decimal" list="wgp-fu-rate" value="${Number(s.rate_mbit || 10)}">
-          <datalist id="wgp-fu-rate"><option value="2"><option value="5"><option value="10"><option value="20"></datalist></label>
         <div class="wgp-su-field wgp-fu-reset"><span>Reset usage now (one time)</span>
           <select name="reset_scope" class="input">
             <option value="unlimited">Users without a data limit (recommended)</option>
@@ -64,6 +62,24 @@
         <footer><button type="button" value="cancel" class="btn secondary" data-cancel>Cancel</button><button value="ok" class="btn">Save</button></footer>
       </form>`;
     document.body.appendChild(dlg);
+    const tierBox = dlg.querySelector('[data-tiers]');
+    const addTier = (gb, mbit) => {
+      if (tierBox.children.length >= 6) return;
+      const row = document.createElement('div');
+      row.className = 'wgp-fu-tier';
+      row.style.cssText = 'display:flex;gap:6px;align-items:center;margin:4px 0';
+      row.innerHTML = `<input class="input" data-gb inputmode="decimal" placeholder="GB" value="${gb ?? ''}" style="flex:1">
+        <span aria-hidden="true">→</span>
+        <input class="input" data-mbit inputmode="decimal" placeholder="Mbit/s" value="${mbit ?? ''}" style="flex:1">
+        <button type="button" class="btn secondary" data-del-tier title="Remove" aria-label="Remove"><i class="fas fa-xmark" aria-hidden="true"></i></button>`;
+      row.querySelector('[data-del-tier]').addEventListener('click', () => {
+        if (tierBox.children.length > 1) row.remove();
+      });
+      tierBox.appendChild(row);
+    };
+    const tiers0 = Array.isArray(s.tiers) && s.tiers.length ? s.tiers : [{ gb: s.threshold_gb || 100, mbit: s.rate_mbit || 10 }];
+    tiers0.forEach((t) => addTier(t.gb, t.mbit));
+    dlg.querySelector('[data-add-tier]').addEventListener('click', () => addTier('', ''));
     dlg.querySelector('[data-cancel]').addEventListener('click', () => dlg.close('cancel'));
     dlg.querySelector('[data-reset]').addEventListener('click', async () => {
       const scope = dlg.querySelector('[name=reset_scope]').value;
@@ -83,19 +99,22 @@
     dlg.addEventListener('close', async () => {
       const ok = dlg.returnValue === 'ok';
       const f = dlg.querySelector('form');
-      const body = {
-        enabled: f.enabled.checked,
-        threshold_gb: Number(toLatin(f.threshold_gb.value)),
-        rate_mbit: Number(toLatin(f.rate_mbit.value)),
-        mode: f.mode.value,
-      };
+      const tiers = [...dlg.querySelectorAll('.wgp-fu-tier')].map((r) => ({
+        gb: Number(toLatin(r.querySelector('[data-gb]').value)),
+        mbit: Number(toLatin(r.querySelector('[data-mbit]').value)),
+      })).filter((t) => t.gb > 0 || t.mbit > 0);
+      const body = { enabled: f.enabled.checked, mode: f.mode.value, tiers };
       dlg.remove();
       if (!ok) return;
-      if (!(body.threshold_gb > 0) || !(body.rate_mbit > 0)) { toast('Enter numbers for the limit and the speed.', 'error'); return; }
+      if (!tiers.length || tiers.some((t) => !(t.gb > 0) || !(t.mbit >= 0.5))) {
+        toast('Each step needs a usage (GB) and a speed of at least 0.5 Mbit/s.', 'error');
+        return;
+      }
       try {
         const j = await api('/api/fair_use', { method: 'POST', body: JSON.stringify(body) });
         const st = j.settings || body;
-        toast(st.enabled ? `Speed limit on: over ${st.threshold_gb} GB → ${st.rate_mbit} Mbit/s (applied within a minute)` : 'Speed limit off: limits are removed within a minute', 'success');
+        const steps = (st.tiers || []).map((t) => `${t.gb} GB → ${t.mbit}`).join(', ');
+        toast(st.enabled ? `Speed limit on: ${steps} Mbit/s (applied within a minute)` : 'Speed limit off: limits are removed within a minute', 'success');
       } catch (e) { toast('Could not save: ' + e.message, 'error'); }
     });
     dlg.showModal();

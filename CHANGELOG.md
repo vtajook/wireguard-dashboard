@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — stepped fair-use speed limit (2.8.0)
+
+- Speed limit now has steps: the more a user downloads, the lower the speed (for example 70 GB → 3 Mbit/s, 100 GB → 2, 130 GB → 1.5). Up to 6 steps, decimals allowed (min 0.5 Mbit/s). Works per month or per whole plan, on the main server and on nodes. Old single-step settings keep working.
+- Node agent: `/api/ratelimit` takes per-user speeds (`limits`). Update the node; an old node agent limits everyone to the lowest speed in use until then.
+
 ## 2026-12-26 — network tuning no longer resets the NIC every 5 minutes (2.7.1)
 
 - `wg-net-tune.sh`: the 5-minute RPS job ran `ethtool -L <nic> combined <max>` every time. On drivers that reset the NIC for that (vmxnet3 on VMware, some others) the server lost its network for a few seconds every 5 minutes. It now changes the queue count only when it differs. Run the tuning script again on servers that already have it.

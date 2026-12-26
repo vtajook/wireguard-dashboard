@@ -1257,6 +1257,15 @@ def install_step_2():
     info("Service")
     install_agent(root)
 
+    print(hr("─", DIM))
+    info("Network tuning (buffers, conntrack, RPS, BBR, log limits)")
+    tune = root / "scripts" / "wg-net-tune.sh"
+    if tune.is_file():
+        rc = subprocess.run(["bash", str(tune)]).returncode
+        (ok if rc == 0 else warn)("Network tuning applied." if rc == 0 else "Network tuning reported a problem.")
+    else:
+        warn(f"{tune} not found; update the node and run it again.")
+
 
 def svc_state(name: str) -> str:
     if not _cmd("systemctl"):

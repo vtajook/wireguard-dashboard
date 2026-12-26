@@ -62,6 +62,39 @@ case "$MODE" in
   *) red "Unknown option: $MODE"; exit 1 ;;
 esac
 
+# Fresh install with a terminal: ask the few things that matter.
+ASK=0
+ADMIN_USER=""; ADMIN_PASS=""; DOMAIN="${DOMAIN:-}"
+if [ ! -f "$PANEL_DIR/app.py" ] && [ -t 0 ]; then
+  ASK=1
+  echo
+  green "Panel setup"
+  read -r -p "Domain for HTTPS (e.g. panel.example.com; Enter = no domain, plain HTTP): " DOMAIN
+  DOMAIN="$(printf '%s' "$DOMAIN" | tr -d '[:space:]')"
+  DEF_PORT=5081; [ -n "$DOMAIN" ] && DEF_PORT=443
+  while :; do
+    read -r -p "Panel port [$DEF_PORT]: " PANEL_PORT
+    PANEL_PORT="${PANEL_PORT:-$DEF_PORT}"
+    case "$PANEL_PORT" in
+      ''|*[!0-9]*) red "Port must be a number" ;;
+      *) if [ "$PANEL_PORT" -ge 1 ] && [ "$PANEL_PORT" -le 65535 ]; then break; else red "Port 1-65535"; fi ;;
+    esac
+  done
+  while :; do
+    read -r -p "Admin username [admin]: " ADMIN_USER
+    ADMIN_USER="${ADMIN_USER:-admin}"
+    if printf '%s' "$ADMIN_USER" | grep -Eq '^[A-Za-z0-9_.@-]{2,64}$'; then break; fi
+    red "Use letters, numbers, _ . @ - (2-64)"
+  done
+  while :; do
+    read -r -s -p "Admin password (8+ characters): " ADMIN_PASS; echo
+    [ "${#ADMIN_PASS}" -ge 8 ] || { red "At least 8 characters"; continue; }
+    read -r -s -p "Repeat password: " P2; echo
+    [ "$ADMIN_PASS" = "$P2" ] && break
+    red "Passwords do not match"
+  done
+fi
+
 green "==> Installing packages"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 apt-get update -y
@@ -129,6 +162,27 @@ EOF
 fi
 chmod 600 .env
 
+TLS_OK=0
+if [ "$ASK" = 1 ] && [ -n "$DOMAIN" ]; then
+  green "==> HTTPS certificate for $DOMAIN"
+  apt-get install -y certbot >/dev/null 2>&1 || true
+  if certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email \
+       --preferred-challenges http -d "$DOMAIN"; then
+    TLS_OK=1
+    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+    printf '#!/bin/sh\nsystemctl restart %s\n' "$SERVICE" > /etc/letsencrypt/renewal-hooks/deploy/wg-panel.sh
+    chmod +x /etc/letsencrypt/renewal-hooks/deploy/wg-panel.sh
+  else
+    yellow "Could not get a certificate (the domain must point to this server and port 80 must be free)."
+    yellow "The panel starts on plain HTTP; turn on HTTPS later in Settings -> Panel."
+  fi
+fi
+if [ "$TLS_OK" = 1 ]; then
+  printf '{"bind": "0.0.0.0:%s", "port": %s, "workers": 0, "threads": 4, "timeout": 60, "graceful_timeout": 30, "loglevel": "info"}\n' \
+    "$PANEL_PORT" "$PANEL_PORT" > instance/runtime.json
+  printf '{"tls_enabled": true, "domain": "%s", "http_port": %s, "https_port": %s, "force_https_redirect": false, "hsts": false, "tls_cert_path": "/etc/letsencrypt/live/%s/fullchain.pem", "tls_key_path": "/etc/letsencrypt/live/%s/privkey.pem"}\n' \
+    "$DOMAIN" "$PANEL_PORT" "$PANEL_PORT" "$DOMAIN" "$DOMAIN" > instance/panel_settings.json
+fi
 if [ ! -f instance/runtime.json ]; then
   printf '{"bind": "0.0.0.0:%s", "port": %s, "workers": 0, "threads": 4, "timeout": 60, "graceful_timeout": 30, "loglevel": "info"}\n' \
     "$PANEL_PORT" "$PANEL_PORT" > instance/runtime.json
@@ -144,6 +198,27 @@ net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
 EOF
 sysctl -q -p /etc/sysctl.d/99-wg-panel.conf || true
+green "==> Network tuning (buffers, conntrack, RPS, BBR, log limits)"
+bash "$PANEL_DIR/scripts/wg-net-tune.sh" || yellow "Network tuning reported a problem (the panel still works)."
+
+if [ "$ASK" = 1 ]; then
+  green "==> Creating the admin account"
+  ADMIN_USER="$ADMIN_USER" ADMIN_PASS="$ADMIN_PASS" bash -c 'set -a; . ./.env; set +a; exec venv/bin/python -c "
+import os, sys
+sys.argv = [\"app.py\"]
+from app import app, db
+from models import AdminAccount
+with app.app_context():
+    db.create_all()
+    u, p = os.environ[\"ADMIN_USER\"], os.environ[\"ADMIN_PASS\"]
+    if AdminAccount.query.first() is None:
+        db.session.add(AdminAccount(username=u, password_hash=AdminAccount.hash_pw(p)))
+        db.session.commit()
+        print(\"admin created\")
+    else:
+        print(\"an admin already exists; not changed\")
+"' || yellow "Admin was not created; open /register to create it."
+fi
 
 green "==> systemd service ($SERVICE)"
 cat > /etc/systemd/system/$SERVICE.service <<EOF
@@ -181,7 +256,19 @@ fi
 IP=$(curl -fsS4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
 PORT_NOW=$(venv/bin/python -c 'import json;r=json.load(open("instance/runtime.json"));print((r.get("bind") or "").rsplit(":",1)[-1] or r.get("port") or "")' 2>/dev/null || echo "$PANEL_PORT")
 echo
-if [ "$FRESH" = 1 ]; then
+if [ "$FRESH" = 1 ] && [ "$ASK" = 1 ]; then
+  if [ "$TLS_OK" = 1 ]; then
+    if [ "$PANEL_PORT" = 443 ]; then URL="https://$DOMAIN"; else URL="https://$DOMAIN:$PANEL_PORT"; fi
+  else
+    URL="http://$IP:$PORT_NOW"
+  fi
+  echo "=============================================================="
+  green "Panel:    $URL"
+  green "Username: $ADMIN_USER"
+  echo "Then: create a WireGuard interface (Peers -> New interface) and set its"
+  echo "client endpoint (Settings -> Interface -> Client endpoint host + Save endpoint)."
+  echo "=============================================================="
+elif [ "$FRESH" = 1 ]; then
   green "Open:   http://$IP:$PORT_NOW/register   (create the first admin)"
   yellow "Setup token (asked on the register page): $(grep '^SETUP_TOKEN=' .env | cut -d= -f2-)"
   echo "Then: create a WireGuard interface (Peers → New interface) and set its"

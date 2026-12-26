@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — simple full install for panel and node (2.6.3)
+
+- Panel install now asks only: domain (optional), port, admin username and password. With a domain it gets a Let's Encrypt certificate and starts on HTTPS (renewals restart the panel). The admin account is created for you; no register page or setup token.
+- Panel and node installs apply the network tuning that fixed the speed problems: large UDP buffers (no more `UdpSndbufErrors` drops), bigger backlog/NAPI budget, 1M conntrack entries and shorter UDP timeouts, BBR + fq, RPS/RFS/XPS on every interface (re-applied every 5 minutes for new wg/gre/tun interfaces), longer tx queues, and log size limits (journald 500M, syslog rotates at 500M). The same script runs alone on any server: `bash <(curl -fsSL https://raw.githubusercontent.com/vtajook/wireguard-dashboard/main/scripts/wg-net-tune.sh)`.
+
 ## 2026-12-26 — node menu in the main installer (2.6.2)
 
 - `install.sh` option **3) Node menu** opens the full node manager (status, update, backup, uninstall). Option 2 stays the one-step automatic node install.

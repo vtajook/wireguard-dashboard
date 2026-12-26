@@ -24053,7 +24053,16 @@ def panel_peers_bulk():
 @app.route('/api/iface/<int:iface_id>/available_ips')
 @require_api_key_or_login
 def iface_available_ips(iface_id):
-    iface = db.session.get(InterfaceConfig, iface_id) or abort(404)
+    iface = db.session.get(InterfaceConfig, iface_id)
+    if iface is None:
+        rec = _iface_moves_load().get(str(iface_id))
+        if isinstance(rec, dict) and rec.get('state') == 'node':
+            iface = InterfaceConfig.query.filter_by(
+                name=f"n{int(rec.get('node_id') or 0)}:{rec.get('name')}").first()
+        elif isinstance(rec, dict) and rec.get('local_id'):
+            iface = db.session.get(InterfaceConfig, int(rec['local_id']))
+    if iface is None:
+        abort(404)
     full = _available_ips(iface)
     return jsonify(available_ips=full[:512], available_count=len(full))
 
@@ -24172,6 +24181,39 @@ def get_interfaces():
             'endpoint_source': 'override' if override else 'auto',
         })
         out.append(row)
+
+    # Interfaces moved to a node keep appearing under their old id and name,
+    # so bots that look up "wg1" keep working (create requests are redirected).
+    seen = {r['id'] for r in out} | {r['name'] for r in out}
+    for orig_id, rec in _iface_moves_load().items():
+        try:
+            if not isinstance(rec, dict) or rec.get('state') != 'node':
+                continue
+            oid, name = int(orig_id), str(rec.get('name') or '')
+            if not name or oid in seen or name in seen:
+                continue
+            mirror = db.session.get(InterfaceConfig, int(rec.get('mirror_id') or 0)) or \
+                InterfaceConfig.query.filter_by(name=f"n{int(rec.get('node_id') or 0)}:{name}").first()
+            if mirror is None:
+                continue
+            avail = _available_ips(mirror)
+            ep_host = (getattr(mirror, 'endpoint_host', None) or '').strip() or None
+            ep_port = int(mirror.endpoint_port) if getattr(mirror, 'endpoint_port', None) else None
+            eff = f'{ep_host}:{ep_port}' if ep_host and ep_port else ''
+            out.append({
+                'id': oid, 'name': name,
+                'address': mirror.address or '', 'server_cidr': mirror.address or '',
+                'scope_networks': scope_networks,
+                'listen_port': mirror.listen_port, 'mtu': mirror.mtu, 'dns': mirror.dns,
+                'available_ips': avail[:256], 'available_count': len(avail),
+                'is_up': True,
+                'endpoint_host': ep_host, 'endpoint_port': ep_port,
+                'endpoint_override': eff, 'auto_endpoint': '',
+                'effective_endpoint': eff, 'endpoint_source': 'override' if eff else 'auto',
+                'moved_to_node': int(rec.get('node_id') or 0),
+            })
+        except Exception:
+            current_app.logger.warning('moved iface listing failed for %s', orig_id, exc_info=True)
 
     return jsonify({'interfaces': out})
 

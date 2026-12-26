@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — bots find moved interfaces by name (2.6.4)
+
+- `/api/get-interfaces` keeps listing an interface that was moved to a node under its old id and name (with `moved_to_node`), so bots that look up "wg1" by name keep creating users; the create request goes to the node. `/api/iface/<old id>/available_ips` answers for the moved interface too.
+
 ## 2026-12-26 — simple full install for panel and node (2.6.3)
 
 - Panel install now asks only: domain (optional), port, admin username and password. With a domain it gets a Let's Encrypt certificate and starts on HTTPS (renewals restart the panel). The admin account is created for you; no register page or setup token.

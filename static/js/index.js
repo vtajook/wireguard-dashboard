@@ -260,7 +260,7 @@ async function updateStats () {
   }
 
   try {
-    const res = await fetch('/api/stats', { credentials: 'same-origin', cache: 'no-store' });
+    const res = await fetch(`/api/stats?net=${encodeURIComponent(window.CURRENT_NET_SCOPE || 'total')}`, { credentials: 'same-origin', cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const s = await res.json();
 
@@ -476,6 +476,25 @@ async function refreshLogs() {
   });
 }
 let CURRENT_PEER_SCOPE = 'local';
+window.CURRENT_NET_SCOPE = (() => {
+  try { return localStorage.getItem('net-scope') || 'total'; } catch (_) { return 'total'; }
+})();
+document.addEventListener('DOMContentLoaded', () => {
+  const radios = Array.from(document.querySelectorAll('input[name="net-scope"]'));
+  if (!radios.length) return;
+  const pick = radios.find(r => r.value === window.CURRENT_NET_SCOPE) || radios[0];
+  pick.checked = true;
+  const sync = () => radios.forEach(x => x.nextElementSibling?.setAttribute('aria-selected', x.checked ? 'true' : 'false'));
+  sync();
+  radios.forEach(r => r.addEventListener('change', () => {
+    if (!r.checked) return;
+    window.CURRENT_NET_SCOPE = r.value;
+    try { localStorage.setItem('net-scope', r.value); } catch (_) {}
+    sync();
+    prevNet = { ts: 0, rxMB: 0, txMB: 0 };      // totals jump between scopes
+    window.__prevNet = { ts: 0, rxMB: 0, txMB: 0 };
+  }));
+});
 document.addEventListener('DOMContentLoaded', () => {
   const radios = Array.from(document.querySelectorAll('input[name="peer-scope"]'));
   if (!radios.length) return;

@@ -256,6 +256,18 @@ current_user.is_superuser|default(false)) %} {% if dashboard_is_admin %}
     <div class="head">
       <div class="icon"><i class="fas fa-network-wired"></i></div>
       <h4>Network I/O</h4>
+      <div
+        class="scope-toggle mini-scope net-scope"
+        role="tablist"
+        aria-label="Network scope"
+      >
+        <input type="radio" id="ns-total" name="net-scope" value="total" checked />
+        <label for="ns-total" role="tab" aria-selected="true">Total</label>
+        <input type="radio" id="ns-nodes" name="net-scope" value="nodes" />
+        <label for="ns-nodes" role="tab" aria-selected="false">Nodes</label>
+        <input type="radio" id="ns-local" name="net-scope" value="local" />
+        <label for="ns-local" role="tab" aria-selected="false">Local</label>
+      </div>
       <div id="net-val" class="value">--/-- MB/s</div>
     </div>
 

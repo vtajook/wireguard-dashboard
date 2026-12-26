@@ -21770,12 +21770,14 @@ def _rate_mb(cur_bytes, prev_bytes, dt):
 def api_peer_counts():
     """Peer counters for the dashboard, across EVERY local interface.
 
-    online   = enabled and handshake within the last 180s
-    offline  = everything else that is not blocked (idle + admin-disabled)
+    online   = enabled and handshake within the last 180s (nodes too, from
+               the node runtime view)
+    offline  = everything else (idle + admin-disabled + blocked), so
+               online + offline = total, like the users page
     idle     = enabled but no recent handshake
     disabled = turned off by the admin (status 'offline')
     blocked  = auto-blocked (time/data exhausted)
-    total    = all peers (online + offline + blocked)
+    total    = all peers (online + offline)
     """
     scope = (request.args.get('scope') or 'local').strip().lower()
     if scope not in ('local', 'nodes', 'total'):
@@ -21798,6 +21800,7 @@ def api_peer_counts():
     now = int(time.time())
 
     local, nodes = _empty(), _empty()
+    node_rt = {}
     for st, pubkey, ifname in rows:
         st = (st or 'offline').lower()
         is_node = bool(node_re.match(ifname or ''))
@@ -21805,21 +21808,33 @@ def api_peer_counts():
         out['total'] += 1
         if st == 'blocked':
             out['blocked'] += 1
+            out['offline'] += 1
             continue
         if st != 'online':
             out['disabled'] += 1
             out['offline'] += 1
             continue
-        if is_node:
-            # no runtime data for remote nodes here: count enabled as online
-            out['online'] += 1
-            continue
         hs = 0
-        try:
-            v = (dump.get(ifname) or {}).get(pubkey)
-            hs = int((v[0] if isinstance(v, (tuple, list)) else v) or 0)
-        except Exception:
-            hs = 0
+        if is_node:
+            # node peers: last handshake from the node's light runtime view
+            try:
+                nid_s, dev = (ifname or '')[1:].split(':', 1)
+                rt = node_rt.get(nid_s)
+                if rt is None:
+                    nobj = db.session.get(Node, int(nid_s))
+                    rt = _node_runtime(nobj, max_age=30, allow_heavy=False) if nobj else None
+                    node_rt[nid_s] = rt or {}
+                v = ((rt or {}).get('peers') or {}).get(pubkey)
+                if v and str(v[0]) == dev:
+                    hs = int(v[1] or 0)
+            except Exception:
+                hs = 0
+        else:
+            try:
+                v = (dump.get(ifname) or {}).get(pubkey)
+                hs = int((v[0] if isinstance(v, (tuple, list)) else v) or 0)
+            except Exception:
+                hs = 0
         if hs and (now - hs) <= ACTIVE_WITHIN_SECONDS:
             out['online'] += 1
         else:
@@ -21927,6 +21942,54 @@ def _system_cpu_percent() -> float:
     return round(pct, 1)
 
 
+_NODE_NET_PREV = {}      # node id -> (ts, rx_bytes, tx_bytes, rx_rate, tx_rate)
+
+
+def _nodes_net_rates():
+    """Users' traffic on all nodes, in MB/s and MB, measured on the nodes' wg
+    interfaces (download = wg TX, upload = wg RX), from the light runtime
+    snapshot the panel already keeps (no extra node request when fresh)."""
+    out = {"rx_rate_mb": 0.0, "tx_rate_mb": 0.0, "rx_total_mb": 0.0, "tx_total_mb": 0.0}
+    try:
+        nodes = Node.query.all()
+    except Exception:
+        return out
+    MB = 1024 * 1024
+    for n in nodes:
+        if not getattr(n, 'enabled', True):
+            continue
+        try:
+            rt = _node_runtime(n, max_age=4, allow_heavy=False)
+        except Exception:
+            rt = None
+        if not rt:
+            continue
+        down = up = 0
+        for dev, v in (rt.get('ifaces') or {}).items():
+            try:
+                up += int(v[0] or 0)
+                down += int(v[1] or 0)
+            except Exception:
+                continue
+        ts = float(rt.get('ts') or time.time())
+        prev = _NODE_NET_PREV.get(n.id)
+        rx_rate = tx_rate = 0.0
+        if prev and ts > prev[0]:
+            dt = ts - prev[0]
+            rx_rate = max(0.0, (down - prev[1]) / dt / MB)
+            tx_rate = max(0.0, (up - prev[2]) / dt / MB)
+            _NODE_NET_PREV[n.id] = (ts, down, up, rx_rate, tx_rate)
+        elif prev:
+            rx_rate, tx_rate = prev[3], prev[4]     # same snapshot: last rate
+        else:
+            _NODE_NET_PREV[n.id] = (ts, down, up, 0.0, 0.0)
+        out["rx_rate_mb"] += rx_rate
+        out["tx_rate_mb"] += tx_rate
+        out["rx_total_mb"] += down / MB
+        out["tx_total_mb"] += up / MB
+    return {k: round(v, 2 if 'rate' in k else 1) for k, v in out.items()}
+
+
 @app.route('/api/stats')
 @login_required
 def api_stats():
@@ -21970,12 +22033,24 @@ def api_stats():
     rx_rate = _rate_mb(io.bytes_recv, _prev_net["rx"], dt) if _prev_net["ts"] else 0.0
     tx_rate = _rate_mb(io.bytes_sent, _prev_net["tx"], dt) if _prev_net["ts"] else 0.0
     _prev_net = {"ts": now, "rx": io.bytes_recv, "tx": io.bytes_sent}
-    net = {
+    local_net = {
         "rx_rate_mb":   round(rx_rate, 2),
         "tx_rate_mb":   round(tx_rate, 2),
         "rx_total_mb":  round(io.bytes_recv / (1024*1024), 1),
         "tx_total_mb":  round(io.bytes_sent / (1024*1024), 1),
     }
+    node_net = _nodes_net_rates()
+    net_scope = (request.args.get('net') or 'local').strip().lower()
+    if net_scope == 'nodes':
+        net = dict(node_net)
+    elif net_scope == 'total':
+        net = {k: round(local_net[k] + node_net[k], 2) for k in local_net}
+    else:
+        net_scope = 'local'
+        net = dict(local_net)
+    net['scope'] = net_scope
+    net['local'] = local_net
+    net['nodes'] = node_net
 
     # ___ Connections ___
     try:

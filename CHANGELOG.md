@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — dashboard counts and traffic include nodes correctly (2.7.0)
+
+- Dashboard users card: node users counted as online only when they really are (last handshake within 3 minutes, from the node runtime); before, every enabled node user showed online. "Offline" now means everyone who is not online (blocked included), so online + offline = total, the same as the users page.
+- Dashboard Network I/O has a **Total / Nodes / Local** switch (default Total). Node traffic is measured on the nodes' WireGuard interfaces from the runtime snapshot the panel already keeps.
+
 ## 2026-12-26 — node uses its own address (2.6.9)
 
 - Node agent: the public IP comes from the server's own network address; an internet lookup happens only when that address is private (server behind NAT).

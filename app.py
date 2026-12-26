@@ -16682,8 +16682,31 @@ def _fu_tick(first=False):
         _FU_MONTH.clear()
 
 
+_FU_PRESET_DONE = os.path.join(app.instance_path, 'fair_use_preset_280.done')
+
+
+def _fu_apply_preset_once():
+    """2.8.0: switch once to the stepped monthly limit (70 GB -> 3, 100 -> 2,
+    130 -> 1.5 Mbit/s). Runs a single time per install; any later change made in
+    the panel is kept."""
+    if os.path.exists(_FU_PRESET_DONE):
+        return
+    try:
+        s = _fu_save({'enabled': True, 'mode': 'monthly',
+                      'tiers': [{'gb': 70, 'mbit': 3}, {'gb': 100, 'mbit': 2}, {'gb': 130, 'mbit': 1.5}]})
+        with open(_FU_PRESET_DONE, 'w', encoding='utf-8') as fh:
+            fh.write(str(int(time.time())))
+        try:
+            logpanel_action('fair_use_settings', 'preset 2.8.0: ' + json.dumps(s, ensure_ascii=False))
+        except Exception:
+            pass
+    except Exception:
+        app.logger.warning('fair-use preset failed', exc_info=True)
+
+
 def _fu_loop():
     first = True
+    _fu_apply_preset_once()
     while True:
         try:
             _fu_tick(first=first)

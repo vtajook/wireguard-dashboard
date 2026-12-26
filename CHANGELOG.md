@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — stepped limit set automatically (2.8.1)
+
+- After this update the speed limit is switched on once, by itself: monthly, 70 GB → 3 Mbit/s, 100 GB → 2, 130 GB → 1.5. It runs a single time; changes you make later in the panel are kept.
+
 ## 2026-12-26 — stepped fair-use speed limit (2.8.0)
 
 - Speed limit now has steps: the more a user downloads, the lower the speed (for example 70 GB → 3 Mbit/s, 100 GB → 2, 130 GB → 1.5). Up to 6 steps, decimals allowed (min 0.5 Mbit/s). Works per month or per whole plan, on the main server and on nodes. Old single-step settings keep working.

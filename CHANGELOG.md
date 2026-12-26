@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node users page: fast, real online count (2.6.7)
+
+- The node users page now reads online state and counters from the node's light runtime view (last handshake within 3 minutes = online, like the main server) instead of asking the node to ping every user. The page loads quickly and shows who is online. Old node agents without the runtime view still use the old way.
+
 ## 2026-12-26 — node users page showed everyone offline (2.6.6)
 
 - Node agent: online detection pinged every peer one after another (about a second for each offline peer), so on a busy node the peer list took longer than the panel waited and every user showed offline with 0 online. Now only peers with a recent handshake are pinged, in parallel. Update the node from Update Center.

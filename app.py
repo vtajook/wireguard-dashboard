@@ -19900,16 +19900,47 @@ def node_peers(nid):
             if len(parts) == 2:
                 iface = parts[1]
 
+        # Online state and counters from the node's light runtime view
+        # (handshake age, like the main server). The old /api/peers call made
+        # the node ping every peer and timed out on busy nodes: 0 online.
+        runtime = {}
+        rt = None
         try:
-            node_data = node_get(n, '/api/peers' + (f'?iface={iface}' if iface else ''), timeout=20) or {}
-            runtime = {p.get('public_key'): p for p in (node_data.get('peers') or [])}
-        except Exception as e:
-            current_app.logger.debug("node_get peers failed for node %s: %s", n.id, e)
-            runtime = {}
+            rt = _node_runtime(n, max_age=10, allow_heavy=False)
+        except Exception:
+            rt = None
+        if rt and isinstance(rt.get('peers'), dict):
+            _now = int(time.time())
+            for pub, v in rt['peers'].items():
+                try:
+                    if iface and str(v[0]) != iface:
+                        continue
+                    hs = int(v[1] or 0)
+                    age = (_now - hs) if hs > 0 else None
+                    online = age is not None and age <= 180
+                    runtime[pub] = {
+                        'rx_mib': int(v[2] or 0) / 1048576.0,
+                        'tx_mib': int(v[3] or 0) / 1048576.0,
+                        'latest_handshake': hs or None,
+                        'latest_handshake_age': age,
+                        'conn_status': 'online' if online else 'offline',
+                        'conn_reason': 'handshake' if online else 'none',
+                    }
+                except Exception:
+                    continue
+        else:
+            try:
+                node_data = node_get(n, '/api/peers' + (f'?iface={iface}' if iface else ''), timeout=20) or {}
+                runtime = {p.get('public_key'): p for p in (node_data.get('peers') or [])}
+            except Exception as e:
+                current_app.logger.debug("node_get peers failed for node %s: %s", n.id, e)
+                runtime = {}
 
         try:
-            ifaces = node_get(n, '/api/interfaces') or []
-            port_by_name = {i.get('name'): i.get('listen_port') for i in ifaces}
+            ifaces = node_get(n, '/api/interfaces?fast=1') or []
+            if isinstance(ifaces, dict):
+                ifaces = ifaces.get('interfaces') or []
+            port_by_name = {i.get('name'): i.get('listen_port') for i in ifaces if isinstance(i, dict)}
         except Exception:
             port_by_name = {}
 

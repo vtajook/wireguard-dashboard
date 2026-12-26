@@ -30,6 +30,34 @@ red() { printf '\033[1;31m%s\033[0m\n' "$*" >&2; }
 command -v apt-get >/dev/null || { red "Only Ubuntu / Debian (apt) is supported."; exit 1; }
 case "$PANEL_PORT" in ''|*[!0-9]*) red "PANEL_PORT must be a number"; exit 1;; esac
 
+# Menu: panel or node. `install.sh node [PANEL_IP]` skips the menu.
+NODE_SH="https://raw.githubusercontent.com/vtajook/wireguard-dashboard/${BRANCH}/agent/node.sh"
+MODE="${1:-}"
+if [ -z "$MODE" ] && [ -t 0 ]; then
+  echo
+  green "WireGuard Dashboard installer"
+  echo "  1) Install / update the panel (main server)"
+  echo "  2) Install a node (this server becomes a node of your panel)"
+  echo "  0) Exit"
+  read -r -p "Select [1]: " MODE
+  MODE="${MODE:-1}"
+fi
+case "$MODE" in
+  0) exit 0 ;;
+  2|node)
+    PANEL_IP="${2:-}"
+    if [ -z "$PANEL_IP" ] && [ -t 0 ]; then
+      read -r -p "Main panel server IP (only it may reach the node; Enter to skip): " PANEL_IP
+    fi
+    ARGS=(--auto)
+    [ -n "$PANEL_IP" ] && ARGS+=("--panel-ip=$PANEL_IP")
+    green "==> Installing the node (automatic)"
+    exec bash <(curl -fsSL "$NODE_SH") "${ARGS[@]}"
+    ;;
+  1|panel|"") ;;
+  *) red "Unknown option: $MODE"; exit 1 ;;
+esac
+
 green "==> Installing packages"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 apt-get update -y

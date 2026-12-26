@@ -96,6 +96,14 @@ def left_margin() -> str:
 def hr(char: str = "─", color: str = DIM) -> str:
     return left_margin() + c(char * ui(), color)
 
+# Non-interactive install: `node.sh --auto [--panel-ip=IP]` (or WG_NODE_AUTO=1).
+# Every question takes its default, no WireGuard interface is created (the
+# panel creates or moves one in), plain HTTP on 0.0.0.0:9898.
+AUTO = ("--auto" in sys.argv[1:]) or os.environ.get("WG_NODE_AUTO", "").strip() == "1"
+AUTO_ASK = {"BIND": "0.0.0.0:9898"}
+AUTO_NO = ("tls", "certbot", "https")
+
+
 def clear():
     if NO_COLOR:
         print("\n" * 2)
@@ -170,6 +178,8 @@ def err(msg: str):
     print(left_margin() + c(f"{TAG_ERR} ", BR_RED) + c(msg, BR_WHT))
 
 def pause(msg: str = "Press Enter to continue..."):
+    if AUTO:
+        return
     try:
         input(left_margin() + c(msg, DIM))
     except (KeyboardInterrupt, EOFError):
@@ -183,6 +193,8 @@ def _prompt(prefix: str, default: Optional[str] = None, show_default: bool = Tru
     return f"{lm}{c(prefix, BR_CYN)}{d}{c(': ', BR_YEL)}{BR_WHT}"
 
 def ask(label: str, default: Optional[str] = None, show_default: bool = True) -> str:
+    if AUTO:
+        return AUTO_ASK.get(label) or (default or "")
     try:
         s = input(_prompt(label, default, show_default)).strip()
         return s if s else (default or "")
@@ -190,6 +202,8 @@ def ask(label: str, default: Optional[str] = None, show_default: bool = True) ->
         _exit()
 
 def confirm(label: str, default_yes: bool = True) -> bool:
+    if AUTO:
+        return False if any(w in label.lower() for w in AUTO_NO) else default_yes
     try:
         lm = left_margin()
         yn = (f"{c('Y', BR_GRN)}/{c('n', BR_RED)}" if default_yes else f"{c('y', BR_GRN)}/{c('N', BR_RED)}")
@@ -1217,7 +1231,10 @@ def install_step_2():
 
     print(hr("─", DIM))
     info("WireGuard config")
-    wg_flow()
+    if AUTO:
+        ok("Auto mode: no interface created here (add or move one from the panel).")
+    else:
+        wg_flow()
 
     print(hr("─", DIM))
 
@@ -2716,8 +2733,60 @@ def main_menu():
             warn("Invalid option.")
             time.sleep(0.25)
 
+def _auto_install():
+    if not isitroot():
+        err("Run as root.")
+        sys.exit(1)
+    panel_ip = ""
+    for arg in sys.argv[1:]:
+        if arg.startswith("--panel-ip="):
+            panel_ip = arg.split("=", 1)[1].strip()
+    install_step_1()
+    install_step_2()
+    root = _root()
+    env_path = agent_dir(root) / ".env"
+    env = _env(env_path.read_text(encoding="utf-8") if env_path.exists() else "")
+    key = (env.get("API_KEY") or "").strip()
+    add = node_add_url(root)
+    base = add.get("base") or ""
+    port = ((env.get("BIND") or "0.0.0.0:9898").rsplit(":", 1)[-1] or "9898").strip()
+    if panel_ip and re.fullmatch(r"[0-9a-fA-F:.]+", panel_ip):
+        rules = [
+            ["iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", port, "-s", panel_ip, "-j", "ACCEPT"],
+            ["iptables", "-I", "INPUT", "2", "-p", "tcp", "--dport", port, "-j", "DROP"],
+        ]
+        for r in rules:
+            chk = ["iptables", "-C"] + r[2:3] + r[4:]
+            if subprocess.run(chk, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+                subprocess.run(r, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        unit = Path("/etc/systemd/system/wg-node-agent-firewall.service")
+        unit.write_text(
+            "[Unit]\nDescription=Allow the node agent port only from the panel\nAfter=network-online.target\n\n"
+            "[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+            f"ExecStart=/bin/sh -c 'iptables -C INPUT -p tcp --dport {port} -s {panel_ip} -j ACCEPT || iptables -I INPUT 1 -p tcp --dport {port} -s {panel_ip} -j ACCEPT; "
+            f"iptables -C INPUT -p tcp --dport {port} -j DROP || iptables -I INPUT 2 -p tcp --dport {port} -j DROP'\n\n"
+            "[Install]\nWantedBy=multi-user.target\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["systemctl", "daemon-reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "enable", "wg-node-agent-firewall.service"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    st = svc_state("wg-node-agent.service")
+    print()
+    print("=" * 60)
+    print(f"Service : {st}")
+    print(f"Node URL: {base or 'http://SERVER_IP:' + port}")
+    print(f"API key : {key or 'MISSING'}")
+    if panel_ip:
+        print(f"Port {port} is open only to {panel_ip}")
+    print("Panel -> Nodes -> Add node -> paste Node URL + API key")
+    print("=" * 60)
+    sys.exit(0 if st == "active" and key else 1)
+
+
 def main():
     node_command()
+    if AUTO:
+        _auto_install()
     main_menu()
 
 if __name__ == "__main__":

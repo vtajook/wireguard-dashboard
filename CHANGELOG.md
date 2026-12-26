@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node install from the main installer, no questions (2.6.1)
+
+- `install.sh` now opens with a menu: **1) panel**, **2) node**. Option 2 installs the node agent with no questions, creates its API key, and prints the Node URL and key to paste in Nodes → Add node. Optionally the node port is opened only to the panel server's IP. Same thing without the menu: `install.sh node PANEL_IP`.
+- `node.sh --auto [--panel-ip=IP]`: the node installer's non-interactive mode (all defaults, no WireGuard interface created, HTTP on 0.0.0.0:9898).
+
 ## 2026-12-26 — move an interface to a node and back (2.6.0)
 
 - New **Move to node** button on a local interface (Users page): the interface moves to a node with its private key, address, port and every peer (keys, addresses, limits, expiry and saved usage). Client configs stay the same: the server public key and the client endpoint do not change, so only the relay's port forward has to point to the node. Disabled peers stay disabled.

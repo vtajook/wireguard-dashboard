@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — network tuning no longer resets the NIC every 5 minutes (2.7.1)
+
+- `wg-net-tune.sh`: the 5-minute RPS job ran `ethtool -L <nic> combined <max>` every time. On drivers that reset the NIC for that (vmxnet3 on VMware, some others) the server lost its network for a few seconds every 5 minutes. It now changes the queue count only when it differs. Run the tuning script again on servers that already have it.
+
 ## 2026-12-26 — dashboard counts and traffic include nodes correctly (2.7.0)
 
 - Dashboard users card: node users counted as online only when they really are (last handshake within 3 minutes, from the node runtime); before, every enabled node user showed online. "Offline" now means everyone who is not online (blocked included), so online + offline = total, the same as the users page.

@@ -42,8 +42,13 @@ cat > /usr/local/sbin/rps.sh <<'RPS'
 #!/bin/bash
 M=$(printf %x $(( (1<<$(nproc))-1 )))
 NIC=$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')
-C=$(ethtool -l "$NIC" 2>/dev/null | awk '/Combined/{print $2; exit}')
-[ -n "$C" ] && [ "$C" -gt 1 ] 2>/dev/null && ethtool -L "$NIC" combined "$C" 2>/dev/null
+# Use every NIC queue, but only change it when it differs: on some drivers
+# (vmxnet3, ...) "ethtool -L" resets the NIC, a few seconds without network.
+MAXC=$(ethtool -l "$NIC" 2>/dev/null | awk '/Combined/{print $2; exit}')
+CURC=$(ethtool -l "$NIC" 2>/dev/null | awk '/Combined/{c++; if (c==2) {print $2; exit}}')
+if [ -n "$MAXC" ] && [ -n "$CURC" ] && [ "$MAXC" -gt 1 ] 2>/dev/null && [ "$CURC" != "$MAXC" ]; then
+  ethtool -L "$NIC" combined "$MAXC" 2>/dev/null
+fi
 sysctl -qw net.core.rps_sock_flow_entries=65536
 for d in /sys/class/net/*; do
   n=${d##*/}; [ "$n" = lo ] && continue

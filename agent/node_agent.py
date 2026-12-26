@@ -46,7 +46,8 @@ def require_api_key(f):
 
 # The public IPs were looked up on the internet on every /api/interfaces and
 # /api/health call (2 s timeout each), which slowed every panel page that
-# shows this node. They are cached now (1 h; 5 min after a failed lookup).
+# shows this node. Now the server's own address is used; the internet is
+# asked only behind NAT, and the result is cached (1 h; 5 min after a failure).
 _PUBIP_CACHE = {}
 
 
@@ -70,14 +71,15 @@ def _cached_public_ip(version, url):
     hit = _PUBIP_CACHE.get(version)
     if hit and now < hit[1]:
         return hit[0]
-    value = None
-    try:
-        parsed = ipa.ip_address(requests.get(url, timeout=2).text.strip())
-        value = str(parsed) if parsed.version == version else None
-    except Exception:
-        value = None
+    # The server's own address first; ask the internet only when the server
+    # sits behind NAT (its own address is private).
+    value = _route_src_ip(version)
     if not value:
-        value = _route_src_ip(version)
+        try:
+            parsed = ipa.ip_address(requests.get(url, timeout=2).text.strip())
+            value = str(parsed) if parsed.version == version else None
+        except Exception:
+            value = None
     _PUBIP_CACHE[version] = (value, now + (3600 if value else 300))
     return value
 

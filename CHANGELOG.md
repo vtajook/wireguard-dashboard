@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node uses its own address (2.6.9)
+
+- Node agent: the public IP comes from the server's own network address; an internet lookup happens only when that address is private (server behind NAT).
+
 ## 2026-12-26 — node pages load fast (2.6.8)
 
 - Node agent: the public IPv4/IPv6 were looked up on the internet on every `/api/interfaces` and `/api/health` call (2 s timeout each, longer when the lookup site is blocked); they are cached now (1 hour; falls back to the server's own address). Update the node.

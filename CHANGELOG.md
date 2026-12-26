@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — list of limited users (2.8.2)
+
+- Speed limit window: "Show limited users" lists each limited user with this month's usage, total usage, which month of the plan they are in (e.g. 3 / 5) and their speed. Also returned by `GET /api/fair_use` as `limited`.
+
 ## 2026-12-26 — stepped limit set automatically (2.8.1)
 
 - After this update the speed limit is switched on once, by itself: monthly, 70 GB → 3 Mbit/s, 100 GB → 2, 130 GB → 1.5. It runs a single time; changes you make later in the panel are kept.

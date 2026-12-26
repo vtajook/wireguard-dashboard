@@ -31,6 +31,21 @@
     return true;
   }
 
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function limitedTable(rows, mode) {
+    if (!rows.length) return '';
+    const monthly = mode !== 'plan';
+    const body = rows.map((r) => `<tr><td>${esc(r.name)}</td>
+      <td>${esc(r.counted_gb)}</td><td>${esc(r.total_gb)}</td>
+      <td>${monthly ? `${esc(r.month_no)} / ${esc(r.months)}` : esc(r.months)}</td><td>${esc(r.rate)}</td></tr>`).join('');
+    return `<details class="wgp-fu-limited"><summary>Show limited users</summary>
+      <div style="max-height:260px;overflow:auto"><table class="table" style="width:100%;font-size:.85em">
+      <thead><tr><th>User</th><th>${monthly ? 'This month (GB)' : 'Counted (GB)'}</th><th>Total (GB)</th>
+      <th>${monthly ? 'Month / plan months' : 'Plan months'}</th><th>Mbit/s</th></tr></thead>
+      <tbody>${body}</tbody></table></div></details>`;
+  }
+
   async function openSettings() {
     let data;
     try { data = await api('/api/fair_use'); } catch (e) { toast('Could not load settings: ' + e.message, 'error'); return; }
@@ -43,6 +58,7 @@
         <h2>Fair-use speed limit</h2>
         <p class="wgp-su-help">When on, every user whose download passed the limit below is slowed down to the chosen speed. When off, nobody is limited. Checked every minute.</p>
         <p class="wgp-su-stats"><b>${Number(data.limited_now || 0)}</b> users limited right now</p>
+        ${limitedTable(data.limited || [], s.mode)}
         <label class="wgp-su-row"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''}> <span>Enabled (applies to all users)</span></label>
         <div class="wgp-su-field"><span>Steps: after this usage (GB) → this speed (Mbit/s)</span>
           <div class="wgp-fu-tiers" data-tiers></div>

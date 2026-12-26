@@ -16595,6 +16595,7 @@ def _fu_tick(first=False):
     desired = {}          # (node_id, dev) -> {ip: rate_mbit}
     tiers = s.get('tiers') or [{'gb': s['threshold_gb'], 'mbit': s['rate_mbit']}]
     limited_ids = []
+    details = []
     with app.app_context():
         ifaces = {i.id: i for i in InterfaceConfig.query.all()}
         for i in ifaces.values():
@@ -16610,12 +16611,20 @@ def _fu_tick(first=False):
                 except Exception:
                     used = int(p.used_bytes_total or 0)
                 seen.add(p.id)
+                months = _fu_plan_months(p)
                 if s['mode'] == 'plan':
-                    rate = _fu_rate_for(used, _fu_plan_months(p), tiers)
+                    counted = used
+                    rate = _fu_rate_for(used, months, tiers)
                 else:
-                    rate = _fu_rate_for(_fu_month_usage(p, used, now_s), 1, tiers)
+                    counted = _fu_month_usage(p, used, now_s)
+                    rate = _fu_rate_for(counted, 1, tiers)
                 if rate is None:
                     continue
+                ent = _FU_MONTH.get(p.id) or [0, 0, 0]
+                details.append({'id': p.id, 'name': p.name, 'rate': rate,
+                                'counted_gb': round(counted / 1073741824, 1),
+                                'total_gb': round(used / 1073741824, 1),
+                                'months': months, 'month_no': int(ent[1]) + 1 if s['mode'] != 'plan' else None})
                 try:
                     ip = _host_peer(p).split('/')[0]
                 except Exception:
@@ -16664,7 +16673,8 @@ def _fu_tick(first=False):
     try:
         tmp = FAIR_USE_STATE_FILE + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump({'ts': int(time.time()), 'peer_ids': limited_ids}, fh)
+            json.dump({'ts': int(time.time()), 'peer_ids': limited_ids,
+                       'details': sorted(details, key=lambda d: -d['counted_gb'])}, fh, ensure_ascii=False)
         os.replace(tmp, FAIR_USE_STATE_FILE)
     except Exception:
         pass
@@ -16753,6 +16763,7 @@ def usage_reset_all():
 def fair_use_get():
     st = _fu_state()
     return jsonify(ok=True, settings=_fu_settings(), limited_now=len(st.get('peer_ids') or []),
+                   limited=(st.get('details') or [])[:500],
                    checked_at=st.get('ts'))
 
 

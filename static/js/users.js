@@ -1918,9 +1918,10 @@
       <div class="peer-live-block peer-row-traffic">
         <span class="peer-row-label">Traffic</span>
         <div class="peer-traffic">
-          <span><i class="fas fa-download"></i><b class="rx">${String(p.rx || "0")}</b><small>MB down</small></span>
-          <span><i class="fas fa-upload"></i><b class="tx">${String(p.tx || "0")}</b><small>MB up</small></span>
+          <span><i class="fas fa-download"></i><b class="tx">${String(p.tx || "0")}</b><small>MB down</small></span>
+          <span><i class="fas fa-upload"></i><b class="rx">${String(p.rx || "0")}</b><small>MB up</small></span>
         </div>
+        <div class="peer-speed" data-no-i18n></div>
       </div>
 
       <div class="peer-usage-block peer-row-usage">
@@ -2506,6 +2507,36 @@
     });
   }
 
+  /* Live speed of one user from the change of its counters between refreshes.
+     The server's counters can be a few seconds old (nodes), so the speed is
+     the change divided by the time since the counters last changed. */
+  const WGP_SPEED = new Map();
+  function wgpFmtBps(mbit) {
+    if (mbit >= 1000) return `${(mbit / 1000).toFixed(2)} Gbit/s`;
+    if (mbit >= 1) return `${mbit.toFixed(1)} Mbit/s`;
+    return `${Math.round(mbit * 1000)} Kbit/s`;
+  }
+  function wgpPeerSpeed(p) {
+    const key = String(peerDomKey(p));
+    const now = Date.now();
+    const tx = parseFloat(p.tx) || 0, rx = parseFloat(p.rx) || 0;   // MiB; tx = download
+    const prev = WGP_SPEED.get(key);
+    if (!prev || tx < prev.tx || rx < prev.rx) {
+      WGP_SPEED.set(key, { tx, rx, t: now, down: 0, up: 0 });
+      return "";
+    }
+    if (tx !== prev.tx || rx !== prev.rx) {
+      const dt = Math.max(1, (now - prev.t) / 1000);
+      prev.down = ((tx - prev.tx) * 8.388608) / dt;   // MiB -> Mbit
+      prev.up = ((rx - prev.rx) * 8.388608) / dt;
+      prev.tx = tx; prev.rx = rx; prev.t = now;
+    } else if (now - prev.t > 30000) {
+      prev.down = 0; prev.up = 0;
+    }
+    if (prev.down < 0.01 && prev.up < 0.01) return "";
+    return `↓ ${wgpFmtBps(prev.down)}  ↑ ${wgpFmtBps(prev.up)}`;
+  }
+
   function updateCard(card, p, i) {
     const cStatus = connStatus(p);
     const pStatus = panelStatus(p);
@@ -2522,13 +2553,17 @@
     card.dataset.tg = (p.telegram_id || "").toLowerCase();
     card.dataset.iface = p.iface || "";
 
+    // write only when the value really changed: rewriting the same text/HTML
+    // every refresh made the list flicker
     const set = (sel, txt) => {
       const el = card.querySelector(sel);
-      if (el) el.textContent = txt;
+      // compare with what we wrote last time, not the shown text (the Persian
+      // translator changes the shown text, which made every refresh rewrite it)
+      if (el && el._wgpTxt !== txt) { el.textContent = txt; el._wgpTxt = txt; }
     };
     const setHTML = (sel, html) => {
       const el = card.querySelector(sel);
-      if (el) el.innerHTML = html;
+      if (el && el._wgpHtml !== html) { el.innerHTML = html; el._wgpHtml = html; }
     };
     const started = !p.start_on_first_use || !!p.first_used_at_ts;
 
@@ -2537,15 +2572,16 @@
     const avatar = peerAvatarMeta(p);
     const avatarEl = card.querySelector(".peer-avatar");
     if (avatarEl) {
-      avatarEl.textContent = avatar.letter;
-      avatarEl.className = `peer-avatar ${avatar.tone}`;
+      if (avatarEl.textContent !== avatar.letter) avatarEl.textContent = avatar.letter;
+      const avCls = `peer-avatar ${avatar.tone}`;
+      if (avatarEl.className !== avCls) avatarEl.className = avCls;
     }
 
-    const tagsEl = card.querySelector(".peer-tags");
-    if (tagsEl) tagsEl.innerHTML = peerTagsHTML(p);
+    setHTML(".peer-tags", peerTagsHTML(p));
 
     set(".peer-traffic .rx", String(p.rx || "0"));
     set(".peer-traffic .tx", String(p.tx || "0"));
+    set(".peer-speed", wgpPeerSpeed(p));
     set(".peer-address-line .address", p.address || "");
 
     const epStr = endpointDisplay(p);
@@ -2589,7 +2625,7 @@
     }
     if (usageTrack) usageTrack.setAttribute('aria-valuenow', (curNoCap ? 100 : currentRemainPct).toFixed(0));
     if (usageFill) usageFill.style.width = `${(curNoCap ? 100 : currentRemainPct).toFixed(1)}%`;
-    if (usageText) usageText.textContent = curNoCap ? 'No cap' : `${currentRemainPct.toFixed(0)}%`;
+    if (usageText) { const ut = curNoCap ? 'No cap' : `${currentRemainPct.toFixed(0)}%`; if (usageText._wgpTxt !== ut) { usageText.textContent = ut; usageText._wgpTxt = ut; } }
 
     const en = card.querySelector('[data-peer-action="enable"]');
     const di = card.querySelector('[data-peer-action="disable"]');
@@ -2823,7 +2859,8 @@
     const pct = (value, total) => total > 0 ? Math.round((value / total) * 100) : 0;
     const set = (id, val) => {
       const el = document.getElementById(id);
-      if (el) el.textContent = String(val ?? 0);
+      const v = String(val ?? 0);
+      if (el && el._wgpTxt !== v) { el.textContent = v; el._wgpTxt = v; }
     };
 
     set("sum-total", c.total);
@@ -2867,7 +2904,8 @@
       accessBar.style.setProperty("--disabled-pct", `${disabledPct}%`);
     }
     const iface = document.getElementById("ov-interface");
-    if (iface) iface.textContent = SELECTED_IFACE_NAME ? `On interface ${SELECTED_IFACE_NAME}` : "On selected interface";
+    const ifTxt = SELECTED_IFACE_NAME ? `On interface ${SELECTED_IFACE_NAME}` : "On selected interface";
+    if (iface && iface._wgpTxt !== ifTxt) { iface.textContent = ifTxt; iface._wgpTxt = ifTxt; }
 
     syncPeerSummaryFilterState();
   }
@@ -3091,15 +3129,17 @@
   function pagedShowCards(cont, peers) {
     const order = new Map(peers.map((p, i) => [peerDomKey(p), i]));
     const cards = $$(".peer-card", cont);
-    cards
+    const want = cards
       .filter((c) => order.has(String(c.dataset.id || "")))
-      .sort((a, b) => order.get(String(a.dataset.id)) - order.get(String(b.dataset.id)))
-      .forEach((c) => {
-        cont.appendChild(c);
-        c.dataset._match = "1";
-        c.style.display = "";
-        wgpFlushCard(c);
-      });
+      .sort((a, b) => order.get(String(a.dataset.id)) - order.get(String(b.dataset.id)));
+    const shown = cards.filter((c) => order.has(String(c.dataset.id || "")));
+    const sameOrder = want.length === shown.length && want.every((c, k) => c === shown[k]);
+    want.forEach((c) => {
+      if (!sameOrder) cont.appendChild(c);     // move cards only when the order changed
+      if (c.dataset._match !== "1") c.dataset._match = "1";
+      if (c.style.display) c.style.display = "";
+      wgpFlushCard(c);
+    });
     cards.forEach((c) => {
       if (!order.has(String(c.dataset.id || ""))) c.remove();
     });
@@ -3204,7 +3244,7 @@
       )
       .join("");
 
-    bar.innerHTML = `
+    const pagerHtml = `
     <div class="subx-page-info">${from}-${to} of ${matched} peers</div>
     <div class="subx-page-controls" aria-label="Peer pagination">
       <button type="button" data-nav="first" ${cur <= 1 ? "disabled" : ""} title="First page" aria-label="First page"><i class="fas fa-angles-left"></i></button>
@@ -3215,6 +3255,10 @@
       <select id="peer-page-size-pager" class="input" aria-label="Peers per page">${sizeOptions}</select>
     </div>
   `;
+    if (bar._wgpHtml !== pagerHtml) {   // same pager: leave it alone (no flicker)
+      bar.innerHTML = pagerHtml;
+      bar._wgpHtml = pagerHtml;
+    }
   }
 
   let lastFullRefreshAt = 0;
@@ -6265,6 +6309,7 @@
     const st = document.createElement("style");
     st.id = "wgp-bulk-style";
     st.textContent = `
+      .peer-speed{font-size:12px;font-weight:700;color:#1fae7a;direction:ltr;text-align:start;margin-top:4px;min-height:17px;font-variant-numeric:tabular-nums;white-space:nowrap}
       .wgp-select{display:inline-flex;align-items:center;justify-content:center;min-width:22px;margin-inline-end:6px;cursor:pointer}
       .wgp-select input{width:17px;height:17px;cursor:pointer;accent-color:var(--accent,#5b8def)}
       .wgp-bulkbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;padding:8px 12px;border-radius:12px;border:1px solid var(--border,rgba(127,127,127,.25));background:var(--surface,rgba(127,127,127,.06))}

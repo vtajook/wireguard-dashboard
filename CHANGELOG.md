@@ -3,6 +3,12 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — users list: live speed, right download/upload, no flicker (2.8.6)
+
+- Each user card shows its live speed under the traffic (↓ download ↑ upload), worked out from the counters between refreshes.
+- Download and upload were swapped in the traffic box: "MB down" showed the server's received bytes (the user's upload). Now download = what the user downloaded (the number usage counts).
+- The list no longer flickers every few seconds: cards are only moved when their order changes, and text, tags and the pager are only rewritten when they really changed (rewriting the same text re-ran the Persian translation each time).
+
 ## 2026-12-27 — plan length shown next to days left (2.8.5)
 
 - Users list: the timer shows the plan length and the days left together, e.g. "90/23 days left" = a 90-day plan with 23 days left ("۹۰/۲۳ روز مانده" in Persian).

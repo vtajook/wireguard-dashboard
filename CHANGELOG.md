@@ -3,6 +3,11 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — live speed on every tab (2.8.7)
+
+- Fixed: the paged peers list could keep serving old rows for most users (the cache compared only the start and end of the list), so their traffic did not move and no live speed showed. The whole list is compared now.
+- Live speed is shown for every online user (also 0 when idle), on all tabs and sort orders.
+
 ## 2026-12-27 — users list: live speed, right download/upload, no flicker (2.8.6)
 
 - Each user card shows its live speed under the traffic (↓ download ↑ upload), worked out from the counters between refreshes.

@@ -2529,12 +2529,15 @@
       const dt = Math.max(1, (now - prev.t) / 1000);
       prev.down = ((tx - prev.tx) * 8.388608) / dt;   // MiB -> Mbit
       prev.up = ((rx - prev.rx) * 8.388608) / dt;
-      prev.tx = tx; prev.rx = rx; prev.t = now;
-    } else if (now - prev.t > 30000) {
-      prev.down = 0; prev.up = 0;
+      prev.tx = tx; prev.rx = rx; prev.t = now; prev.measured = true;
+    } else if (now - prev.t > 20000) {
+      prev.down = 0; prev.up = 0; prev.measured = true;   // no traffic for 20 s
     }
-    if (prev.down < 0.01 && prev.up < 0.01) return "";
-    return `↓ ${wgpFmtBps(prev.down)}  ↑ ${wgpFmtBps(prev.up)}`;
+    let online = false;
+    try { online = connStatus(p) === "online"; } catch (_) {}
+    if (!online) return "";
+    if (!prev.measured) return "↓ …  ↑ …";       // first measurement after the next refresh
+    return `↓ ${wgpFmtBps(Math.max(0, prev.down))}  ↑ ${wgpFmtBps(Math.max(0, prev.up))}`;
   }
 
   function updateCard(card, p, i) {

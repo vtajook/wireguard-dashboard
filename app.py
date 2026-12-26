@@ -23544,7 +23544,9 @@ def _peers_full_list_for_iface(iface_id):
     if resp.status_code != 200:
         return None
     import hashlib as _hl
-    key = (int(iface_id), len(body), _hl.sha1(body[:4096] + body[-4096:]).hexdigest())
+    # hash the whole body: hashing only its start and end returned old rows
+    # for every peer in the middle (their traffic and live speed froze)
+    key = (int(iface_id), len(body), _hl.sha1(body).hexdigest())
     if hit and hit[0] == key:
         _PEERS_PAGE_PARSED[int(iface_id)] = (key, hit[1], time.monotonic(), gen)
         return hit[1]

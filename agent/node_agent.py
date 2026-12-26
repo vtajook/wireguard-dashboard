@@ -459,6 +459,50 @@ def _route(cmd, cidr):
     except Exception:
         pass
 
+def heal_blackholes():
+    """Remove blackhole routes for addresses that belong to an ACTIVE peer.
+    Disabled peers are removed from the runtime, so their blackholes stay.
+    A stale blackhole (left by a disabled or deleted user whose address was
+    given to a new user) makes the new config handshake but pass no data."""
+    try:
+        out = subprocess.run(['wg', 'show', 'all', 'allowed-ips'], capture_output=True,
+                             text=True, timeout=15).stdout or ''
+        active = set()
+        for line in out.splitlines():
+            for tok in line.split()[2:]:
+                if tok.endswith('/32') or tok.endswith('/128'):
+                    active.add(tok.rsplit('/', 1)[0])
+        removed = []
+        for fam in ('-4', '-6'):
+            bh = subprocess.run(['ip', fam, 'route', 'show', 'type', 'blackhole'], capture_output=True,
+                                text=True, timeout=15).stdout or ''
+            for line in bh.splitlines():
+                tok = line.split()
+                if not tok:
+                    continue
+                dest = tok[1] if tok[0] == 'blackhole' and len(tok) > 1 else tok[0]
+                ip = dest.rsplit('/', 1)[0]
+                if ip in active:
+                    subprocess.run(['ip', fam, 'route', 'del', 'blackhole', dest],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+                    removed.append(dest)
+        return removed
+    except Exception:
+        return []
+
+
+def _heal_blackholes_loop():
+    time.sleep(15)
+    while True:
+        r = heal_blackholes()
+        if r:
+            try:
+                app.logger.warning('removed stale blackhole routes of active peers: %s', ', '.join(r[:50]))
+            except Exception:
+                pass
+        time.sleep(60)
+
+
 def _tc_police(rate):
     rate = float(rate)
     burst_kb = max(64, int(rate * 1000 / 8 * 0.15))   # ~150 ms of traffic
@@ -5029,6 +5073,8 @@ def add_peer():
 
                 raise
 
+            if host:
+                _route(['del'], host)     # address may be reused from a disabled/deleted user
             return jsonify(
                 ok=True,
                 duplicate=duplicate,
@@ -6864,6 +6910,9 @@ if __name__ == "__main__":
             "Existing node firewall "
             "migration failed"
         )
+
+    import threading as _thr
+    _thr.Thread(target=_heal_blackholes_loop, daemon=True, name='heal-blackholes').start()
 
     use_gunicorn = os.getenv(
         "USE_GUNICORN",

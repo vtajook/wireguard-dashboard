@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node: new configs that connect but pass no data (2.8.3)
+
+- Node agent: when a user was disabled, the node blocked their address (blackhole route). If that address was later given to a new user, or the user was turned back on another way, the block stayed: the config showed a handshake but no data. The node now removes the block when a user is added, and every minute removes any block on an address that belongs to an active user (existing broken configs heal by themselves after the node update).
+
 ## 2026-12-26 — list of limited users (2.8.2)
 
 - Speed limit window: "Show limited users" lists each limited user with this month's usage, total usage, which month of the plan they are in (e.g. 3 / 5) and their speed. Also returned by `GET /api/fair_use` as `limited`.

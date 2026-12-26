@@ -38,6 +38,7 @@ if [ -z "$MODE" ] && [ -t 0 ]; then
   green "WireGuard Dashboard installer"
   echo "  1) Install / update the panel (main server)"
   echo "  2) Install a node (this server becomes a node of your panel)"
+  echo "  3) Node menu (status, update, backup, uninstall)"
   echo "  0) Exit"
   read -r -p "Select [1]: " MODE
   MODE="${MODE:-1}"
@@ -53,6 +54,9 @@ case "$MODE" in
     [ -n "$PANEL_IP" ] && ARGS+=("--panel-ip=$PANEL_IP")
     green "==> Installing the node (automatic)"
     exec bash <(curl -fsSL "$NODE_SH") "${ARGS[@]}"
+    ;;
+  3|node-menu)
+    exec bash <(curl -fsSL "$NODE_SH")
     ;;
   1|panel|"") ;;
   *) red "Unknown option: $MODE"; exit 1 ;;

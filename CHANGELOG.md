@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-26 — node menu in the main installer (2.6.2)
+
+- `install.sh` option **3) Node menu** opens the full node manager (status, update, backup, uninstall). Option 2 stays the one-step automatic node install.
+
 ## 2026-12-26 — node install from the main installer, no questions (2.6.1)
 
 - `install.sh` now opens with a menu: **1) panel**, **2) node**. Option 2 installs the node agent with no questions, creates its API key, and prints the Node URL and key to paste in Nodes → Add node. Optionally the node port is opened only to the panel server's IP. Same thing without the menu: `install.sh node PANEL_IP`.

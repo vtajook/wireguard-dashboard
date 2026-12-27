@@ -56,7 +56,7 @@
       <form method="dialog" class="wgp-su-form">
         <span class="panel-dialog-symbol" aria-hidden="true"><i class="fas fa-gauge-simple"></i></span>
         <h2>Fair-use speed limit</h2>
-        <p class="wgp-su-help">When on, every user whose download passed the limit below is slowed down to the chosen speed. When off, nobody is limited. Checked every minute.</p>
+        <p class="wgp-su-help">When on, every user with an unlimited plan whose download passed the limit below is slowed down to the chosen speed. Users with a data (volume) plan are never limited. When off, nobody is limited. Checked every minute.</p>
         <p class="wgp-su-stats"><b>${Number(data.limited_now || 0)}</b> users limited right now</p>
         ${limitedTable(data.limited || [], s.mode)}
         <label class="wgp-su-row"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''}> <span>Enabled (applies to all users)</span></label>

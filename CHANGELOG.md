@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — speed limit only for unlimited plans (2.8.8)
+
+- The stepped speed limit now applies only to users with an unlimited plan (no data limit). Users with a data (volume) plan are never slowed down; anyone of them limited now is freed within a minute.
+
 ## 2026-12-27 — live speed on every tab (2.8.7)
 
 - Fixed: the paged peers list could keep serving old rows for most users (the cache compared only the start and end of the list), so their traffic did not move and no live speed showed. The whole list is compared now.

@@ -16606,6 +16606,8 @@ def _fu_tick(first=False):
                 i = ifaces.get(p.iface_id)
                 if i is None:
                     continue
+                if not getattr(p, 'unlimited', False) and int(getattr(p, 'data_limit_value', 0) or 0) > 0:
+                    continue          # volume plans are never speed-limited, only unlimited ones
                 try:
                     used = int(_accumulate_peer_usage(p, _wg_transfer(p))[0] or 0)
                 except Exception:

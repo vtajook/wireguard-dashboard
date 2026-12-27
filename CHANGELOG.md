@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — bulk delete on nodes (2.8.9)
+
+- "Delete selected" now works on node interfaces too (it was always off there). The panel removes each selected user from the node and from the database.
+
 ## 2026-12-27 — speed limit only for unlimited plans (2.8.8)
 
 - The stepped speed limit now applies only to users with an unlimited plan (no data limit). Users with a data (volume) plan are never slowed down; anyone of them limited now is freed within a minute.

@@ -6358,7 +6358,7 @@
     const cnt = bar.querySelector(".wgp-count");
     if (cnt) cnt.textContent = `${WGP_SELECTED.size} selected`;
     const del = bar.querySelector("#wgp-bulk-delete");
-    if (del) del.disabled = WGP_SELECTED.size === 0 || !!getScopeId();
+    if (del) del.disabled = WGP_SELECTED.size === 0;
     const clr = bar.querySelector("#wgp-bulk-clear");
     if (clr) clr.disabled = WGP_SELECTED.size === 0;
     if (cont) {
@@ -6373,11 +6373,7 @@
 
   async function wgpBulkDelete() {
     if (!WGP_SELECTED.size) return;
-    if (getScopeId()) {
-      toastSafe("Bulk delete is available for local peers.", "warning");
-      return;
-    }
-    const ids = [];
+    const ids = [];   // node peers are keyed by public key on screen; the panel id is in the peer data
     for (const key of WGP_SELECTED) {
       const peer = findPeer(key);
       const n = Number(peer?.id ?? key);

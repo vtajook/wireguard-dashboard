@@ -3,6 +3,10 @@
 The built-in updater, installer and `wgpanel` CLI pull from this repository
 (`vtajook/wireguard-dashboard`). Set `WG_PANEL_REPO=owner/repo` in `.env` to use another one.
 
+## 2026-12-27 — Single-user window in Persian (2.8.10)
+
+- The Single-user (one device per config) window, its button and its messages are now translated to Persian.
+
 ## 2026-12-27 — bulk delete on nodes (2.8.9)
 
 - "Delete selected" now works on node interfaces too (it was always off there). The panel removes each selected user from the node and from the database.

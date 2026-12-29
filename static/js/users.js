@@ -189,10 +189,13 @@
     const suNow = Date.now() / 1000;
     if (suUntil > suNow) {
       const mins = Math.max(1, Math.ceil((suUntil - suNow) / 60));
+      const strike = Number(p.shared_strikes || 1);
+      // remaining time of the running penalty (not the penalty length), with which offense it is
+      const leftTxt = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m left` : `${mins}m left`;
       tags.push(`
-      <span class="peer-tag multi-device penalty" title="Used on several devices at the same time. Disconnected for ${mins} more min (strike ${Number(p.shared_strikes || 1)}).">
+      <span class="peer-tag multi-device penalty" title="Used on several devices at the same time. Disconnected for ${mins} more min (strike ${strike}).">
         <i class="fas fa-users-slash" aria-hidden="true"></i>
-        <span>Multi-device · ${mins}m</span>
+        <span>Multi-device ×${strike} · ${leftTxt}</span>
       </span>
     `);
     } else if (suLast && suNow - suLast < 86400) {

@@ -2194,3 +2194,4 @@ html[data-motion="immersive"] .bg-wave{animation-duration:12s!important}
 html[data-motion="immersive"] .bg-orbits,html[data-motion="immersive"] .bg-lines{animation-duration:19s!important}
 @media (prefers-reduced-motion:reduce){html[data-motion="cinematic"] .bg-orb,html[data-motion="cinematic"] .bg-wave,html[data-motion="cinematic"] .portal-hero,html[data-motion="cinematic"] .portal-icon,html[data-motion="cinematic"] .quick-stats article,html[data-motion="cinematic"] .stat-card{animation:none!important;transform:none!important}
 }
+.access-banner.multi-block{font-size:13.5px;line-height:1.8;padding:13px 16px;text-align:start}

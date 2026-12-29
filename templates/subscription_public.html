@@ -92,7 +92,7 @@
       type="font/woff2" crossorigin>
     <link rel="preload" href="{{ url_for('static', filename='fonts/Poppins-SemiBold.woff2') }}" as="font"
       type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/subscription_public.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/subscription_public.css') }}?v=20261229b">
     <style>
       :root {
         --custom-accent: {
@@ -248,7 +248,7 @@
                 class="fas fa-moon"></i></button><span class="auto-chip" id="live-dot"><i
                 class="fas fa-circle"></i><b>Auto</b></span></div>
         </section>
-        <div class="access-banner" id="access-banner" role="status" hidden></div>
+        <div class="access-banner" id="access-banner" role="status" dir="auto" hidden></div>
         <section class="quick-stats surface" aria-label="Client summary">
           <article><span>Status</span><b id="hero-state">—</b><small id="hero-configs">—</small></article>
           <article><span>Data</span><b id="hero-data">—</b><small id="data-pct-label">—</small></article>
@@ -364,7 +364,7 @@
     </div>
     <div class="toast" id="toast">Copied</div>
     <script>let DATA = {{ data| tojson }}; const PREVIEW_MODE = {{ 'true' if preview_mode|default (false) else 'false' }}; const TOKEN = {{ sub.token| tojson }}; const CONFIG_URL = {{ url_for('subscription_public_config', token = sub.token, _external = True) | tojson }}; const API_URL = {{ url_for('subscription_public_api', token = sub.token, _external = True) | tojson }}; const PUBLIC_SETTINGS = {{ ps| tojson }};</script>
-    <script defer src="{{ url_for('static', filename='js/subscription_public.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/subscription_public.js') }}?v=20261229b"></script>
   </body>
 
   </html>

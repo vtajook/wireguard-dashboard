@@ -33892,6 +33892,10 @@ def _subscription_public_payload(sub) -> dict:
             'location_label': label,
             'country_code': cc,
             'flag': flag or _flag_from_cc(cc),
+            # single-user penalty: shown to the customer with the time left
+            'multi_block_until': (int(getattr(peer, 'shared_block_until', 0) or 0)
+                                  if _su_penalty_active(peer) else 0),
+            'multi_strike': int(getattr(peer, 'shared_strikes', 0) or 0),
         })
 
     if dirty:

@@ -177,6 +177,8 @@ function clientStateText(){
 
   const locs = DATA.locations || [];
   if (DATA.access && DATA.access.has_inbounds === false) return 'No configs';
+  const mb=multiBlock();
+  if(mb) return `مسدود (چندکاربره) · ${mb.mins>=60?Math.floor(mb.mins/60)+' ساعت '+(mb.mins%60)+' دقیقه':mb.mins+' دقیقه'} مانده`;
   if(locs.some(l => String(l.status || '').toLowerCase() === 'blocked')) return 'Blocked';
   if(DATA.ttl_seconds !== null && Number(DATA.ttl_seconds || 0) <= 0) return 'Expired';
   return 'Ready';
@@ -246,11 +248,36 @@ function publicAddress(l){
 
 function setRing(id,p,label,color){const el=document.getElementById(id);if(!el)return;p=Math.max(0,Math.min(100,Math.round(Number(p||0))));el.style.setProperty('--p',p);if(color)el.style.setProperty('--c',color);const s=el.querySelector('span');if(s)s.textContent=label||`${p}%`;}
 
+function multiBlock(){
+  // config used on several devices at once: blocked for a while (single-user rule)
+  const now=Date.now()/1000; let until=0, strike=0;
+  (DATA.locations||[]).forEach(l=>{const u=Number(l.multi_block_until||0); if(u>now&&u>until){until=u;strike=Number(l.multi_strike||1);}});
+  if(!until) return null;
+  const mins=Math.max(1,Math.ceil((until-now)/60));
+  const left=mins>=60?`${Math.floor(mins/60)}h ${mins%60}m`:`${mins}m`;
+  const at=new Date(until*1000); const hhmm=`${String(at.getHours()).padStart(2,'0')}:${String(at.getMinutes()).padStart(2,'0')}`;
+  return {until,strike,mins,left,hhmm};
+}
+function multiBlockText(m){
+  if(true){   // customers read Persian
+    const L=m.mins>=60?`${Math.floor(m.mins/60)} ساعت و ${m.mins%60} دقیقه`:`${m.mins} دقیقه`;
+    return `⛔ این کانفیگ به‌خاطر استفادهٔ هم‌زمان روی چند دستگاه موقتاً مسدود شده (تخلف ${m.strike}). ${L} دیگر، ساعت ${m.hhmm}، خودکار وصل می‌شود. هر کانفیگ فقط برای یک دستگاه است.`;
+  }
+  return `⛔ Blocked for using this config on several devices at the same time (offense ${m.strike}). It reconnects automatically in ${m.left}, at ${m.hhmm}. Each config is for one device only.`;
+}
 function renderAccess(){
   const banner=document.getElementById('access-banner');
   const access=accessState();
   document.documentElement.dataset.access = access.allowed ? 'allowed' : (access.reason || 'revoked');
   if(!banner) return;
+  const mb=access.allowed?multiBlock():null;
+  if(mb){
+    banner.hidden=false;
+    banner.textContent=multiBlockText(mb);
+    banner.classList.add('multi-block');
+    return;
+  }
+  banner.classList.remove('multi-block');
   if(access.allowed){
     banner.hidden = true;
     banner.textContent = '';
@@ -543,3 +570,6 @@ try{
 }catch(_){}
 render();
 if(!(typeof PREVIEW_MODE!=='undefined'&&PREVIEW_MODE)){setInterval(()=>refreshData(true),30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshData(true)});}
+
+// keep the multi-device countdown fresh without waiting for the next data refresh
+setInterval(()=>{try{if(typeof DATA!=='undefined'&&multiBlock()!==null||document.querySelector('.access-banner.multi-block')){renderAccess();const el=document.getElementById('hero-state');if(el)el.textContent=clientStateText();}}catch(e){}},30000);

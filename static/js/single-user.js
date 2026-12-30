@@ -70,7 +70,7 @@
           min_returns: Number(f.min_returns.value || 6),
           exempt: f.exempt.value,
         };
-        try { await api('/api/single_user', { method: 'POST', body: JSON.stringify(payload) }); toast('Single-user settings saved', 'success'); }
+        try { const r = await api('/api/single_user', { method: 'POST', body: JSON.stringify(payload) }); toast(r && r.released ? `Single-user rule off · ${r.released} users reconnected` : 'Single-user settings saved', 'success'); }
         catch (e) { toast('Could not save: ' + e.message, 'error'); }
       }
       dlg.remove();

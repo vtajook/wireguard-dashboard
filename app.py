@@ -16352,11 +16352,30 @@ def single_user_settings_get():
 def single_user_settings_post():
     payload = request.get_json(silent=True) or {}
     s = _su_save(payload)
+    released = 0
+    if not s.get('enabled'):
+        # turned off: nobody should stay cut off by a penalty that no longer applies
+        now = int(time.time())
+        try:
+            for p in Peer.query.filter(Peer.shared_block_until > now).all():
+                p.shared_block_until = None
+                p.shared_strikes = 0
+                try:
+                    if _reenable_blocked_peer(p, note='Single-user rule turned off'):
+                        released += 1
+                except Exception:
+                    app.logger.debug('single-user release failed for %s', p.id, exc_info=True)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.warning('single-user: releasing penalties failed', exc_info=True)
+        with _SU_HIST_LOCK:
+            _SU_HIST.clear()
     try:
         logpanel_action('single_user_settings', json.dumps(s, ensure_ascii=False)[:500])
     except Exception:
         pass
-    return jsonify(ok=True, settings=s)
+    return jsonify(ok=True, settings=s, released=released)
 
 
 @app.post('/api/peer/<int:pid>/clear_multi_device')
